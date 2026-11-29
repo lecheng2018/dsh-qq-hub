@@ -51,14 +51,52 @@ export function registerSecretField(path) {
 // 既在 SECRETS 静态兜底、又被 registerSecretField 登记）。重复处理同一个路径会让
 // 第二个循环读到已被置空的字段，把 `<k>Set` 覆盖回 false —— 面板显示「没填」，而
 // 实际存着值。按路径去重：同一路径只处理一次。
-export function allSecrets() {
+const EXT_SECRET_EXACT_RE = /^(?:token|secret|password|passwd|cookie|sessdata|bili_?jct|(?:api|access|secret|private|auth|signing|encryption|webhook|bearer|oauth|bot)[_-]?key)$/i
+const EXT_SECRET_SUFFIX_RE = /[_-](?:token|secret|password|passwd|cookie|(?:api|access|secret|private|auth|signing|encryption|webhook|bearer|oauth|bot)[_-]?key)$/i
+const EXT_SECRET_CAMEL_RE = /[a-z0-9](?:Token|Secret|Password|Passwd|Cookie|ApiKey|AccessKey|SecretKey|PrivateKey|AuthKey|SigningKey|EncryptionKey)$/
+
+/**
+ * 判断 ext.<modId> 下的键名是否属于凭据字段（兜底脱敏用）。
+ * 严格限定命名后缀，避免误伤 keywords / hotKeywords / maxTokens 等普通配置项。
+ */
+export function isExtSecretKey(key) {
+  return typeof key === 'string'
+    && (EXT_SECRET_EXACT_RE.test(key) || EXT_SECRET_SUFFIX_RE.test(key) || EXT_SECRET_CAMEL_RE.test(key))
+}
+
+/**
+ * 汇总全部敏感字段路径（按路径去重）：
+ * 静态 SECRETS + 模块动态 registerSecretField + 传入配置中 `ext.*` 的凭据形态字段兜底。
+ * 兜底扫描保证在安全模式、模块被禁用或加载失败时，已落盘的扩展凭据仍不回显、不进日志、不被空串覆盖。
+ */
+export function allSecrets(...cfgs) {
   const seen = new Set()
   const out = []
-  for (const path of [...SECRETS, ...extraSecrets.values()]) {
+  const add = (path) => {
     const key = path.join('\u0000')
-    if (seen.has(key)) continue
+    if (seen.has(key)) return
     seen.add(key)
     out.push(path)
+  }
+  for (const path of [...SECRETS, ...extraSecrets.values()]) add(path)
+  // 记录 ext.<modId>.<k> 在任意传入配置中出现的值类型，防止非字符串开关/数值被 null 误当成凭据字段
+  const extCandidates = new Map()
+  for (const cfg of cfgs) {
+    if (!isObj(cfg) || !isObj(cfg.ext)) continue
+    for (const [modId, modCfg] of Object.entries(cfg.ext)) {
+      if (!isObj(modCfg)) continue
+      for (const [k, v] of Object.entries(modCfg)) {
+        if (!isExtSecretKey(k)) continue
+        const id = `${modId}\u0000${k}`
+        const prev = extCandidates.get(id) || { path: ['ext', modId, k], hasStr: false, hasOther: false }
+        if (typeof v === 'string') prev.hasStr = true
+        else if (v !== undefined && v !== null) prev.hasOther = true
+        extCandidates.set(id, prev)
+      }
+    }
+  }
+  for (const entry of extCandidates.values()) {
+    if (!entry.hasOther && (entry.hasStr || cfgs.length > 1)) add(entry.path)
   }
   return out
 }
@@ -85,7 +123,7 @@ export const getAt = (obj, path) => {
  */
 export function collectSecretValues (cfg) {
   const out = []
-  for (const path of allSecrets()) {
+  for (const path of allSecrets(cfg)) {
     const val = getAt(cfg, path)
     if (typeof val === 'string' && val) out.push(val)
   }
@@ -133,7 +171,7 @@ export function publicConfig(cfg) {
   for (const [g, k] of HINTED) {
     if (isObj(c[g])) c[g][`${k}Hint`] = c[g][k] ? '…' + String(c[g][k]).slice(-4) : ''
   }
-  for (const path of allSecrets()) {
+  for (const path of allSecrets(c)) {
     const p = parentOf(c, path, false)
     if (!p) continue
     const k = path.at(-1)
