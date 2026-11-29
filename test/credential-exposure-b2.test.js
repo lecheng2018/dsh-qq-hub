@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { createSharedOutbox } from '../src/host/shared-outbox.js'
 import { vncPublicState } from '../src/browser/service.js'
 import { collectSecretValues } from '../src/core/config-secrets.js'
+import { normalize, publicConfig, mergeFromPanel } from '../src/core/config.js'
 import { registerSecret, redact } from '../src/core/redact.js'
 import { createBridge } from '../src/core/bridge.js'
 
@@ -101,4 +102,63 @@ test('T2.7：联动接口只认请求头，不再接受 ?token=', () => {
   assert.equal(bridge.authorized({ headers: { authorization: 'Bearer tok-secret' }, url: '/x' }), true)
   assert.equal(bridge.authorized({ headers: { 'x-qq-hub-token': 'tok-secret' }, url: '/x' }), true)
   assert.equal(bridge.authorized({ headers: { authorization: 'Bearer wrong' }, url: '/x' }), false)
+})
+
+test('未加载模块时的 ext.* 凭据兜底脱敏：publicConfig / collectSecretValues / mergeFromPanel 不泄露也不误伤普通字段', () => {
+  const cfg = normalize({
+    ext: {
+      'unloaded-rss': {
+        apiKey: 'fake-api-key-example-01',
+        botToken: 'fake-bot-token-example-02',
+        cookie: 'fake-cookie-sample-03',
+        keywords: 'ai,llm',
+        hotKeywords: 'agent',
+        maxTokens: '4096',
+        showToken: true,
+      },
+    },
+  })
+
+  // 1. 面板回显置空且标出 *Set，非凭据字段原样保留
+  const pub = publicConfig(cfg)
+  assert.equal(pub.ext['unloaded-rss'].apiKey, '')
+  assert.equal(pub.ext['unloaded-rss'].apiKeySet, true)
+  assert.equal(pub.ext['unloaded-rss'].botToken, '')
+  assert.equal(pub.ext['unloaded-rss'].botTokenSet, true)
+  assert.equal(pub.ext['unloaded-rss'].cookie, '')
+  assert.equal(pub.ext['unloaded-rss'].cookieSet, true)
+  assert.equal(pub.ext['unloaded-rss'].keywords, 'ai,llm')
+  assert.equal(pub.ext['unloaded-rss'].hotKeywords, 'agent')
+  assert.equal(pub.ext['unloaded-rss'].maxTokens, '4096')
+  assert.equal(pub.ext['unloaded-rss'].showToken, true)
+  assert.equal('keywordsSet' in pub.ext['unloaded-rss'], false)
+
+  // 2. collectSecretValues 同步收集，供日志 redact 脱敏
+  const secrets = collectSecretValues(cfg)
+  assert.ok(secrets.includes('fake-api-key-example-01'))
+  assert.ok(secrets.includes('fake-bot-token-example-02'))
+  assert.ok(secrets.includes('fake-cookie-sample-03'))
+  assert.equal(secrets.includes('ai,llm'), false)
+  assert.equal(secrets.includes('agent'), false)
+
+  // 3. 面板留空保存保留原值；传 null 才清空；布尔开关不受影响
+  const kept = mergeFromPanel(cfg, {
+    ext: {
+      'unloaded-rss': {
+        apiKey: '',
+        botToken: '',
+        keywords: 'ai,security',
+        showToken: false,
+      },
+    },
+  })
+  assert.equal(kept.ext['unloaded-rss'].apiKey, 'fake-api-key-example-01')
+  assert.equal(kept.ext['unloaded-rss'].botToken, 'fake-bot-token-example-02')
+  assert.equal(kept.ext['unloaded-rss'].keywords, 'ai,security')
+  assert.equal(kept.ext['unloaded-rss'].showToken, false)
+
+  const cleared = mergeFromPanel(cfg, {
+    ext: { 'unloaded-rss': { apiKey: null } },
+  })
+  assert.equal(cleared.ext['unloaded-rss'].apiKey, '')
 })

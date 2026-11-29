@@ -228,13 +228,20 @@ function commandWords (input) {
 
 function rootTarget (target) {
   const normalized = path.posix.normalize(target)
-  return normalized === '/' || /^\/\*+\/?$/.test(normalized) || /^(?:~|\$HOME)(?:\/\*?)?$/.test(target)
+  const homeRoot = /^(?:~|\$HOME|\$\{HOME\})(?:\/\*?)?$/
+  return normalized === '/' || /^\/\*+\/?$/.test(normalized) || homeRoot.test(target) || homeRoot.test(normalized)
 }
 
 function systemTarget (target) {
   if (!target || target.startsWith('-')) return false
   const normalized = path.posix.normalize(target)
-  return rootTarget(target) || /^\/(?:etc|usr|bin|sbin|boot|lib|lib64)(?:\/|$)/.test(normalized)
+  return rootTarget(target)
+    || /^\/(?:etc|usr|bin|sbin|boot|lib|lib64)(?:\/|$)/.test(normalized)
+    // 用户家目录根（/root、/home、/home/<user>、/Users/<user>）以及高危凭据目录（.ssh/.gnupg/.aws/.kube），
+    // 避免 ~/project/dist 或 /home/user/tmp/build 等正常项目子目录被误伤。
+    || /^\/(?:root|home|Users)(?:\/\*?)?\/?$/.test(normalized)
+    || /^\/(?:home|Users)\/[^/]+\/?$/.test(normalized)
+    || /^(?:~|\$HOME|\$\{HOME\}|\/root|\/(?:home|Users)\/[^/]+)\/\.(?:ssh|gnupg|aws|kube)(?:\/|$)/.test(normalized)
 }
 
 function shellCommandArg (args) {

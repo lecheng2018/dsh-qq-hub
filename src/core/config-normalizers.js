@@ -628,7 +628,7 @@ export function normalize(raw) {
 export function mergeFromPanel(current, incoming) {
   const next = deepMerge(current, incoming || {})
   if (Number.isInteger(current?.configVersion)) next.configVersion = current.configVersion
-  for (const path of allSecrets()) {
+  for (const path of allSecrets(current, incoming)) {
     const v = getAt(incoming || {}, path)
     const p = parentOf(next, path, v !== undefined)
     if (!p) continue

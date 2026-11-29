@@ -154,3 +154,34 @@ test('python shutil.rmtree / node -e / 系统目录 rm & find -delete / 扩展�
     assert.equal(isDangerousCommand(safe), null, `安全命令不应误报：${safe}`)
   }
 })
+
+test('家目录根与高危凭据目录（~/.ssh、/home/<user>、/root）拦截，同时放行正常项目子目录', () => {
+  const dangerous = [
+    '$(rm -rf ~/.ssh)',
+    'FOO=1 rm -rf /home/user',
+    'rm -rf /home/user/',
+    'rm -rf /home',
+    'rm -rf /root',
+    'rm -rf /Users/alice',
+    'rm -rf ${HOME}',
+    'rm -rf $HOME/.gnupg',
+    'rm -rf ~/.aws/credentials',
+    'rm -rf ~/.ssh/..',
+    'find ~/.ssh -delete',
+    'chmod -R 777 /home/user/.ssh',
+    `node -e "require('fs').rmSync('/home/user', { recursive: true })"`,
+    `python3 -c "import shutil; shutil.rmtree('/root')"`,
+  ]
+  for (const cmd of dangerous) {
+    assert.ok(isDangerousCommand(cmd), `应拦截家目录根或凭据目录：${cmd}`)
+  }
+  for (const safe of [
+    'rm -rf /home/user/project/dist',
+    'rm -rf ~/project/node_modules',
+    'rm -rf /Users/alice/tmp/build',
+    'find /home/user/project/tmp -delete',
+    'chmod -R 755 ~/.ssh',
+  ]) {
+    assert.equal(isDangerousCommand(safe), null, `正常项目子目录不应误伤：${safe}`)
+  }
+})
