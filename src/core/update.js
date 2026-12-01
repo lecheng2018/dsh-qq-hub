@@ -15,9 +15,20 @@ export function repoOf(pkg) {
   return m ? `${m[1]}/${m[2]}` : ''
 }
 
-/** 更新命令：把安装命令再跑一次就会拉到最新版。 */
-export function updateCommand(repo) {
-  return `& "$env:LOCALAPPDATA\\Programs\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd" plugin --profile desktop add github:${repo}`
+/**
+ * 更新命令：把安装命令再跑一次就会拉到最新版。
+ * 按当前平台与 profile 生成——原先写死 Windows 桌面版路径，在 Linux/NAS 或别的 profile 上根本跑不通。
+ * profile 取值优先级：显式参数 > DSH_PROFILE 环境变量 > Windows 用 desktop、其余用 web。
+ */
+export function updateCommand(repo, options = {}) {
+  const opts = options || {}
+  const platform = opts.platform || process.platform
+  const profile = String(opts.profile || process.env.DSH_PROFILE || (platform === 'win32' ? 'desktop' : 'web')).trim()
+  const spec = 'github:' + repo
+  if (platform === 'win32') {
+    return '& "$env:LOCALAPPDATA\\Programs\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd" plugin --profile ' + profile + ' add ' + spec
+  }
+  return 'dsh plugin --profile ' + profile + ' add ' + spec
 }
 
 export function createUpdateChecker({ pkg, log, fetchImpl = fetch }) {
