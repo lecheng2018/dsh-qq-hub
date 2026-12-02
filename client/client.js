@@ -1292,7 +1292,10 @@ var API = apiBaseFrom(typeof document !== "undefined" && document.baseURI ? docu
 var readJson = (r) => r.text().then((text) => {
   try {
     const data = JSON.parse(text);
-    if (data && typeof data === "object") return data;
+    if (data && typeof data === "object") {
+      if (r.ok === false && data.status === void 0) data.status = r.status;
+      return data;
+    }
   } catch (e) {
   }
   const snippet = String(text || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 140);
