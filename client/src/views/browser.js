@@ -122,10 +122,10 @@ export function Browser({ draft, setDraft, toast }) {
   // VNC 密码只在「开」的那一次响应里回来，状态轮询只给 passwordSet 标记
   const [vncPassword, setVncPassword] = useState('')
 
-  const act = async (path, body, okText) => {
+  const act = async (path, body, okText, reqOpts = {}) => {
     setBusy(true)
     try {
-      const r = await post(path, body).catch(() => ({ ok: false, message: '请求失败' }))
+      const r = await post(path, body, reqOpts).catch(() => ({ ok: false, message: '请求失败' }))
       toast(r.message || (r.ok ? okText : '没成功'), r.ok ? 'ok' : 'err')
       await load()
       return r
@@ -137,7 +137,7 @@ export function Browser({ draft, setDraft, toast }) {
       <InstallCard
         st={st}
         busy={busy}
-        onInstall={() => act('/browser/install', {}, '开始安装')}
+        onInstall={() => act('/browser/install', {}, '开始安装', { timeoutMs: 120000 })}
         onRefresh={load}
         onOpen={() => act('/browser/open-folder', {}, '打开了')}
       />

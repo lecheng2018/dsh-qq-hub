@@ -1301,9 +1301,14 @@ var readJson = (r) => r.text().then((text) => {
   const snippet = String(text || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 140);
   return { ok: false, status: r.status, message: "HTTP " + r.status + "：" + (snippet || "空响应") };
 });
-var failed = (e) => ({ ok: false, message: "连不上插件：" + (e && e.message ? e.message : e) + "（接口 " + API + "）" });
-var get = (p) => fetch(API + p, { cache: "no-store" }).then(readJson).catch(failed);
-var post = (p, body) => fetch(API + p, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}) }).then(readJson).catch(failed);
+var failed = (e) => {
+  if (e && (e.name === "TimeoutError" || /timeout/i.test(String(e.message || "")))) return { ok: false, message: "请求超时了：插件可能正忙或没在跑" };
+  return { ok: false, message: "连不上插件：" + (e && e.message ? e.message : e) + "（接口 " + API + "）" };
+};
+var DEFAULT_TIMEOUT_MS = 15e3;
+var timeoutSignal = (opts) => typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(Math.max(1, Number(opts && opts.timeoutMs) || DEFAULT_TIMEOUT_MS)) : void 0;
+var get = (p, opts = {}) => fetch(API + p, { cache: "no-store", signal: timeoutSignal(opts) }).then(readJson).catch(failed);
+var post = (p, body, opts = {}) => fetch(API + p, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}), signal: timeoutSignal(opts) }).then(readJson).catch(failed);
 
 // client/src/domain/persona.js
 function planPersonaRow({ map, id, raw }) {
@@ -1768,7 +1773,7 @@ function Persona({ st, draft, setDraft, toast, reload }) {
   const polishSeq = useRef(0);
   const polish = async (s) => {
     const seq = ++polishSeq.current;
-    const r = await post("/persona/polish", { name: edit.name, title: s.title === null ? "" : s.title, text: s.text, others: edit.secs.filter((x) => x.k !== s.k).map((x) => x.title === null ? "开场" : x.title) });
+    const r = await post("/persona/polish", { name: edit.name, title: s.title === null ? "" : s.title, text: s.text, others: edit.secs.filter((x) => x.k !== s.k).map((x) => x.title === null ? "开场" : x.title) }, { timeoutMs: 9e4 });
     if (seq !== polishSeq.current) return;
     if (!r.ok) {
       toast(r.message || "润色没成功", "err");
@@ -2304,10 +2309,10 @@ function Browser({ draft, setDraft, toast }) {
     return () => clearInterval(t);
   }, [st?.job?.state]);
   const [vncPassword, setVncPassword] = useState("");
-  const act = async (path, body, okText) => {
+  const act = async (path, body, okText, reqOpts = {}) => {
     setBusy(true);
     try {
-      const r = await post(path, body).catch(() => ({ ok: false, message: "请求失败" }));
+      const r = await post(path, body, reqOpts).catch(() => ({ ok: false, message: "请求失败" }));
       toast(r.message || (r.ok ? okText : "没成功"), r.ok ? "ok" : "err");
       await load();
       return r;
@@ -2320,7 +2325,7 @@ function Browser({ draft, setDraft, toast }) {
     {
       st,
       busy,
-      onInstall: () => act("/browser/install", {}, "开始安装"),
+      onInstall: () => act("/browser/install", {}, "开始安装", { timeoutMs: 12e4 }),
       onRefresh: load,
       onOpen: () => act("/browser/open-folder", {}, "打开了")
     }
@@ -2576,7 +2581,7 @@ function Voice({ st, draft, setDraft, toast, reload }) {
     /* @__PURE__ */ h(Row, { label: "多短算短回复" }, f.range("voice.autoMaxChars", 10, 200, 5, (v) => v + " 字")),
     /* @__PURE__ */ h("div", { className: "ab-section-title" }, "效果试听"),
     /* @__PURE__ */ h(Row, { label: "试听", hint: "先保存设置再试听" }, /* @__PURE__ */ h("input", { className: "ab-input", value: txt, onChange: (e) => setTxt(e.target.value) }), /* @__PURE__ */ h(Btn, { small: true, onClick: async () => {
-      const r = await post("/voice/test", { text: txt });
+      const r = await post("/voice/test", { text: txt }, { timeoutMs: 6e4 });
       if (r.ok) setSrc("data:" + r.mime + ";base64," + r.data);
       else toast(r.message);
     } }, "生成"), src ? /* @__PURE__ */ h("audio", { src, controls: true, autoPlay: true, style: { height: 36, maxWidth: "100%" } }) : null)
@@ -3206,8 +3211,7 @@ function Market({ st, toast, reload }) {
   }, []);
   useEffect(() => {
     if (!busy) return void 0;
-    const t = setInterval(() => get("/modules/market/progress").then((r) => setProg(r.progress)).catch(() => {
-    }), 700);
+    const t = setInterval(() => get("/modules/market/progress").then((r) => setProg(r.progress)).catch((error) => toast("进度查询失败：" + error.message, "err")), 700);
     return () => clearInterval(t);
   }, [busy]);
   const enabled = st.config?.modules?.market?.enabled === true;
@@ -3246,9 +3250,9 @@ function Market({ st, toast, reload }) {
   const install = async (e, confirmReplace = false) => {
     setBusy(e.id);
     try {
-      let r = await post("/modules/market/install", { id: e.id, confirmReplace });
+      let r = await post("/modules/market/install", { id: e.id, confirmReplace }, { timeoutMs: 12e4 });
       if (r.needConfirm && window.confirm(r.message + "\n\n装模块等于装进程内代码，确认替换内置模块？")) {
-        r = await post("/modules/market/install", { id: e.id, confirmReplace: true });
+        r = await post("/modules/market/install", { id: e.id, confirmReplace: true }, { timeoutMs: 12e4 });
       }
       toast(r.message, r.ok ? "ok" : "err");
       if (r.ok) {

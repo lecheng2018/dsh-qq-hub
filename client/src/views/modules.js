@@ -227,7 +227,7 @@ function Market({ st, toast, reload }) {
   useEffect(() => { load() }, [])
   useEffect(() => {
     if (!busy) return undefined
-    const t = setInterval(() => get('/modules/market/progress').then((r) => setProg(r.progress)).catch(() => {}), 700)
+    const t = setInterval(() => get('/modules/market/progress').then((r) => setProg(r.progress)).catch((error) => toast('进度查询失败：' + error.message, 'err')), 700)
     return () => clearInterval(t)
   }, [busy])
   const enabled = st.config?.modules?.market?.enabled === true
@@ -266,9 +266,9 @@ function Market({ st, toast, reload }) {
   const install = async (e, confirmReplace = false) => {
     setBusy(e.id)
     try {
-      let r = await post('/modules/market/install', { id: e.id, confirmReplace })
+      let r = await post('/modules/market/install', { id: e.id, confirmReplace }, { timeoutMs: 120000 })
       if (r.needConfirm && window.confirm(r.message + '\n\n装模块等于装进程内代码，确认替换内置模块？')) {
-        r = await post('/modules/market/install', { id: e.id, confirmReplace: true })
+        r = await post('/modules/market/install', { id: e.id, confirmReplace: true }, { timeoutMs: 120000 })
       }
       toast(r.message, r.ok ? 'ok' : 'err')
       if (r.ok) { load(); reload() }
