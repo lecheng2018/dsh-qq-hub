@@ -172,7 +172,21 @@ export default {
       const kind = String(q.kind || 'memory') // memory=主库记忆点 / profiles=人物小档案
       const cfg = api.settings()
       const preview = Boolean(cfg.previewPrivate)
-      const mask = (m) => (preview || !String(m.scope).startsWith('private:') ? m : { ...m, text: '（私聊内容，面板不预览）' })
+      // 审计 M-5（2026-12-02）：打码必须字段完备——旧实现只遮 text，
+      // history（改写前原文）/evidence/title/revision 全在裸奔；qzone（M-4 空间提炼域）
+      // 同属私聊级内容，面板默认一并遮蔽。
+      const HIDDEN = '（私聊内容，面板不预览）'
+      const mask = (m) => {
+        if (preview) return m
+        const scope = String(m.scope || '')
+        if (!scope.startsWith('private:') && !scope.startsWith('qzone:')) return m
+        const out = { ...m, text: HIDDEN }
+        if (out.evidence) out.evidence = HIDDEN
+        if (out.title) out.title = HIDDEN
+        if (out.revision) out.revision = HIDDEN
+        if (Array.isArray(out.history)) out.history = out.history.map((h) => (h && typeof h === 'object' ? { ...h, text: HIDDEN } : h))
+        return out
+      }
       // 查看、条数都以主记忆库为准（scoped.json 已迁移停用，永远查不出东西）
       const memory = api.use('memory') || globalThis.qqHub?.modules?.use('memory')
       if (kind === 'profiles') {
