@@ -15,7 +15,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import webLookup, { readWebQaEnv, sanitizeLookupQuery, LOOKUP_TOOL } from '../src/modules/web-lookup/index.js'
+import webLookup, { readWebQaEnv, sanitizeLookupQuery, fenceLookupResults, LOOKUP_TOOL } from '../src/modules/web-lookup/index.js'
 import { createModules } from '../src/core/modules.js'
 import { createModularCore } from '../src/host/modular-core.js'
 import { createFakeDsh } from './helpers/fake-dsh.js'
@@ -65,12 +65,18 @@ const cfgWith = (webQa) => ({
   botQQ: '20000002', /* pii-scan:ignore 测试假号 */
   group: { webQa },
 })
+// 默认按 DSH 真实返回形状给数据：WebSearchResult = { content?, sources[], truncated }
+// （旧版 mock 直接给裸数组，把真实形状整条绕过了 —— P0 修正 2026-12-03 的根因）
 const OK_WEB = (over = {}) => ({
   searchReady: async () => true,
-  search: async () => ([
-    { title: 'iPhone 17e 二手行情', url: 'https://example.com/a', snippet: '85% 健康度的机器普遍比全新便宜两成左右。' },
-    { title: '买二手怎么验机', url: 'https://example.com/b', snippet: '现场跑十分钟视频看掉电。' },
-  ]),
+  search: async () => ({
+    content: '两条来源的综合摘要。',
+    sources: [
+      { title: 'iPhone 17e 二手行情', url: 'https://example.com/a', snippet: '85% 健康度的机器普遍比全新便宜两成左右。', summary: '近三个月成交价区间在 X 到 Y 之间，健康度是最主要变量。', publishedAt: '2026-11-28' },
+      { title: '买二手怎么验机', url: 'https://example.com/b', snippet: '现场跑十分钟视频看掉电。' },
+    ],
+    truncated: false,
+  }),
   ...over,
 })
 
@@ -120,7 +126,7 @@ test('② 开启后常挂：同一会话重复取工具仍返回同一个（挂�
 // ---------- ③④ 预算与清洗 ----------
 test('③ 每群每小时预算：超过 perHour 就拒，且不再打到底座', async () => {
   const calls = []
-  const web = OK_WEB({ search: async (args) => { calls.push(args); return [{ title: 'x', url: 'https://example.com/x', snippet: 'y' }] } })
+  const web = OK_WEB({ search: async (args) => { calls.push(args); return { sources: [{ title: 'x', url: 'https://example.com/x', snippet: 'y' }], truncated: false } } })
   const m = loadModule({ cfg: cfgWith({ enabled: true, perHour: 2, timeoutMs: 15000 }), web })
   for (let i = 0; i < 2; i++) {
     m.emitTurnEnd() // 每回合解锁一次
@@ -136,7 +142,7 @@ test('③ 每群每小时预算：超过 perHour 就拒，且不再打到底座'
 
 test('③ 单回合最多 1 次：同一个回合里第二次直接被拦', async () => {
   const calls = []
-  const web = OK_WEB({ search: async (args) => { calls.push(args); return [{ title: 'x', url: 'https://example.com/x', snippet: 'y' }] } })
+  const web = OK_WEB({ search: async (args) => { calls.push(args); return { sources: [{ title: 'x', url: 'https://example.com/x', snippet: 'y' }], truncated: false } } })
   const m = loadModule({ cfg: cfgWith({ enabled: true, perHour: 10, timeoutMs: 15000 }), web })
   const first = await m.tool.execute({ query: '第一个问题' }, {})
   assert.equal(first.ok, true)
@@ -150,7 +156,7 @@ test('③ 单回合最多 1 次：同一个回合里第二次直接被拦', asyn
 
 test('④ query 清洗并截断到 ≤120 字（不把整段群聊流水外传）', async () => {
   const seen = []
-  const web = OK_WEB({ search: async (args) => { seen.push(args.query); return [] } })
+  const web = OK_WEB({ search: async (args) => { seen.push(args.query); return { sources: [], truncated: false } } })
   const m = loadModule({ cfg: cfgWith({ enabled: true, perHour: 6, timeoutMs: 15000 }), web })
   const flood = Array.from({ length: 40 }, (_, i) => `群友${i}：这一句是水群流水第 ${i} 条`).join('\n')
   m.emitTurnEnd()
@@ -168,7 +174,7 @@ test('③ maxResults=5 与当前会话 llmProvider 一起透传给底座', async
   const readyArgs = []
   const web = {
     searchReady: async (p) => { readyArgs.push(p); return true },
-    search: async (args, signal) => { seen.push({ args, hasSignal: Boolean(signal) }); return [] },
+    search: async (args, signal) => { seen.push({ args, hasSignal: Boolean(signal) }); return { sources: [], truncated: false } },
   }
   const m = loadModule({ cfg: cfgWith({ enabled: true, perHour: 6, timeoutMs: 15000 }), web, hub: { modelFor: () => ({ provider: 'qwen', model: 'qwen-x' }) } })
   await m.tool.execute({ query: '测试' }, {})
@@ -209,7 +215,7 @@ test('⑤ 底座缺失 / 未就绪 / 抛 WebError / 超时：全部降级成人�
 })
 
 test('⑤ 空命中：明确告诉她没查到，别编', async () => {
-  const m = loadModule({ cfg: cfgWith({ enabled: true, perHour: 6, timeoutMs: 15000 }), web: OK_WEB({ search: async () => [] }) })
+  const m = loadModule({ cfg: cfgWith({ enabled: true, perHour: 6, timeoutMs: 15000 }), web: OK_WEB({ search: async () => ({ sources: [], truncated: false }) }) })
   const r = await m.tool.execute({ query: '今天哪只股票涨' }, {})
   assert.equal(r.ok, true)
   assert.match(r.message, /没查到|不知道/, '空命中要如实说没查到')
@@ -239,6 +245,51 @@ test('⑦ M3 配置项默认值与归一化范围', async () => {
   assert.equal(normalize({ group: { webQa: { timeoutMs: 999999 } } }).group.webQa.timeoutMs, 60000)
   assert.equal(normalize({ group: { webQa: '坏值' } }).group.webQa.enabled, false, '坏值回落默认（fail-closed）')
 })
+
+// ---------- ⑧ DSH 真实返回形状（WebSearchResult）----------
+// 审计 P0（2026-12-03）：`ctx.web.search()` 返回 { content?, sources[], truncated }，
+// 单条是 { url, title?, snippet?, summary?, publishedAt? }；旧实现只认裸数组与 snippet，
+// 真实形状进来会整体退化成「没查到」，而 mock 给的是数组 → 测试全绿、线上必瞎。
+test('⑧ DSH WebSearchResult：sources/summary/content/truncated/publishedAt 都被用起来', async () => {
+  const seen = []
+  const web = {
+    searchReady: async () => true,
+    search: async (args) => {
+      seen.push(args)
+      return {
+        content: '这台机器二手价主要看电池健康度与是否原装配件。',
+        sources: [
+          { url: 'https://example.com/long', summary: '只有 summary 的长摘录：建议等打折，八折以下再考虑。' },
+          { url: 'https://example.com/title-only', title: '只有标题的来源', publishedAt: '2026-11-30' },
+          { url: 'https://example.com/both', snippet: '短摘录', summary: '长摘录', title: '两个都有' },
+        ],
+        truncated: true,
+      }
+    },
+  }
+  const m = loadModule({ cfg: cfgWith({ enabled: true, perHour: 6, timeoutMs: 15000 }), web })
+  const r = await m.tool.execute({ query: '这台二手多少钱合适' }, {})
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.notEqual(r.message.indexOf('没有拿到带可核验链接的来源'), 0, '真实形状不许退化成「没查到」')
+  assert.match(r.message, /example\.com\/long[\s\S]*等打折/, 'summary 要当摘录用上（旧实现只读 snippet 会丢）')
+  assert.match(r.message, /example\.com\/title-only[\s\S]*2026-11-30/, '只有 title 的来源也要保留，并带上发布时间')
+  assert.match(r.message, /example\.com\/both[\s\S]*短摘录/, 'snippet 优先于 summary')
+  assert.match(r.message, /二手价主要看电池健康度/, '顶层 content 概览要附上')
+  assert.match(r.message, /被底座截断/, 'truncated=true 要如实提示')
+  assert.equal(seen[0].maxResults, 5)
+})
+
+test('⑧ 兼容旧形状：裸数组与 results/items/data 仍然认', () => {
+  const one = { title: 't', url: 'https://example.com/x', snippet: 's' }
+  for (const shape of [[one], { results: [one] }, { items: [one] }, { data: [one] }]) {
+    const out = fenceLookupResultsSafe(shape)
+    assert.match(out, /example\.com\/x/, `形状没被认出来：${JSON.stringify(shape)}`)
+  }
+  // 没有 sources 也没有列表 → 如实说没查到
+  assert.match(fenceLookupResultsSafe({ truncated: false }), /没有拿到带可核验链接的来源|没查到/)
+})
+
+function fenceLookupResultsSafe(x) { return fenceLookupResults(x) }
 
 // ---------- ⑥ 装配点（「模块写好了但没接进生产装配」是老病，这里追到真链路） ----------
 async function pipelineFixture({ webQa, web }) {
@@ -294,7 +345,7 @@ test('⑥ 模块登记进 BUILTINS，且真实链路里只有 enabled 才把工�
   const dir = mkdtempSync(join(tmpdir(), 'web-lookup-wire-'))
   const prev = process.env.DSH_QQ_HUB_DATA_DIR
   process.env.DSH_QQ_HUB_DATA_DIR = dir
-  const web = { searchReady: async () => true, search: async () => [{ title: 't', url: 'https://example.com/x', snippet: 's' }] }
+  const web = { searchReady: async () => true, search: async () => ({ sources: [{ title: 't', url: 'https://example.com/x', snippet: 's' }], truncated: false }) }
   try {
     const { BUILTINS } = await import('../src/modules/index.js')
     assert.ok(BUILTINS.some((m) => m?.id === 'web-lookup'), 'M3 必须接进内置模块清单，不能只写好模块')
