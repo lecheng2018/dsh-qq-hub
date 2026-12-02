@@ -114,6 +114,9 @@ export function createMemoryCrud({ getConfig, log, session, indexCache, derived,
     // 自动提炼不该把条目的全局召回权重抬上去（重要性影响跨作用域排序与淘汰）。
     const impCap = finalScope.startsWith('group:') ? 0.6 : 1
     const clampImp = (v) => Math.min(impCap, Math.max(0, Math.min(1, Number(v) || 0.5)))
+    // 审计 M-3（2026-12-02）：title 折叠 \r\n——带换行的标题会在编解码时击穿
+    // 「### 标题」结构行（第二行变成裸结构行），落库前必须清洗成单行。
+    const cleanTitle = (v) => String(v || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 50)
 
     const item = {
       id: randomUUID().slice(0, 8),
@@ -137,7 +140,7 @@ export function createMemoryCrud({ getConfig, log, session, indexCache, derived,
       entity: String(entity || '').slice(0, 30),
       topic: String(topic || '').slice(0, 20),
       evidence: String(evidence || '').slice(0, 200),
-      title: String(title || '').slice(0, 50),
+      title: cleanTitle(title),
       ...(String(speaker || '').trim() ? { speaker: String(speaker).trim().slice(0, 40) } : {}),
       ...(entryStatus === 'hearsay' || entryStatus === 'guess' ? { status: entryStatus } : {}),
       ...(personaId ? { personaId: String(personaId).trim() } : {}),
@@ -315,7 +318,8 @@ export function createMemoryCrud({ getConfig, log, session, indexCache, derived,
         evidence: String(evidence || '').slice(0, 200),
         entity: String(entity || '').slice(0, 30),
         topic: String(topic || '').slice(0, 20),
-        title: String(title || target.title || '').slice(0, 50),
+        // 审计 M-3：supersede 的 title 也折叠换行（新建条目直接入档）。
+        title: String(title || target.title || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 50),
         supersededFrom: target.id,
         ...(String(speaker || target.speaker || '').trim() ? { speaker: String(speaker || target.speaker).trim().slice(0, 40) } : {}),
         ...((entryStatus === 'hearsay' || entryStatus === 'guess') ? { status: entryStatus }

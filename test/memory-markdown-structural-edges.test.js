@@ -83,8 +83,8 @@ test('C1②：addMany 单条往返失败 → 跳过并告警，其余照常入�
   const { crud, state, warns } = crudHarness()
   const r = crud.addMany([
     { text: '好条目甲：主人喜欢猫', scope: 'private:10000001', importance: 0.6 },
-    // title 带换行会击穿 ### 行结构（写侧截断后仍残留）——用已知坏形制造失败条目
-    { text: '坏条目乙：这条该被跳过', scope: 'private:10000001', title: '坏\n### 标题\n带结构行', importance: 0.6 },
+    // 真击穿形：行首「###\u200B…」不经转义，解析反转义后被改写（往返必然不一致）
+    { text: '###\u200B 零宽走私条目：这条该被跳过', scope: 'private:10000001', importance: 0.6 },
     { text: '好条目丙：主人喜欢狗', scope: 'private:10000001', importance: 0.6 },
   ])
   assert.equal(r.ok, true, `整批不该被单条失败阻断：${r.message}`)
@@ -93,7 +93,7 @@ test('C1②：addMany 单条往返失败 → 跳过并告警，其余照常入�
   assert.equal(warns.length >= 1, true, '跳过必须留告警（不是静默丢）')
   const texts = state().items.map((m) => m.text)
   assert.ok(texts.includes('好条目甲：主人喜欢猫') && texts.includes('好条目丙：主人喜欢狗'))
-  assert.equal(texts.includes('坏条目乙：这条该被跳过'), false, '失败条目不能进库')
+  assert.equal(texts.some((t) => t.includes('零宽走私条目')), false, '失败条目不能进库')
 })
 
 test('C1②：addMany 全部正常时行为不变（回归锁）', () => {
@@ -107,4 +107,43 @@ test('C1②：addMany 全部正常时行为不变（回归锁）', () => {
   assert.equal(r.skipped, 0)
   assert.equal(warns.length, 0, '正常批次不该有告警噪音')
   assert.equal(state().items.length, 2)
+})
+
+// —— 审计 M-3 / C2：title 去换行转义 + importance 原值纳入往返对账 ——
+test('C2：crud 落库 title 折叠换行（a\\n### b → a ### b）', () => {
+  const { crud, state } = crudHarness()
+  crud.add({ text: '正文1', title: 'a\n### b', scope: 'private:10000001' })
+  assert.equal(state().items[0].title, 'a ### b', '标题带换行会在编解码时击穿 ### 结构行，落库前必须折叠')
+})
+
+test('C2：supersede 新建条目——群作用域 importance 钳 ≤0.6，title 同样清洗', () => {
+  const { crud, state } = crudHarness()
+  const g = crud.add({ text: '群的旧事实', scope: 'group:777', importance: 0.4 })
+  const sup = crud.supersede({ oldId: g.id, text: '群的新事实', importance: 0.99, title: 't\nu', scope: 'group:777' })
+  assert.equal(sup.ok, true, sup.message)
+  const nu = state().items.find((m) => m.id === sup.id)
+  assert.ok(nu.importance <= 0.6, `supersede 新事实 importance=${nu.importance} 应 ≤0.6`)
+  assert.equal(nu.title, 't u')
+})
+
+test('C2：编解码往返——title 换行不击穿结构、importance 原值保留', () => {
+  const dirty = { id: 'z1', kind: 'fact', text: '正文', title: 'a\r\n### 伪结构', importance: 0.666 }
+  const raw = serializeMarkdownArchive({ meta: { format: MEMORY_FORMAT, scope: 'private:10000001' }, entries: [dirty] })
+  assert.equal(raw.split('\n').filter((l) => /^### /.test(l)).length, 1, '文件里只允许出现一条 title 结构行')
+  const back = parseMarkdownArchive(raw, { expectedScope: 'private:10000001' }).entries[0]
+  assert.match(back.title, /^a.*### 伪结构$/, 'title 内换行折叠成空格')
+  assert.equal(back.importance, 0.666, 'importance 保持原值（不再 toFixed 强制两位量化）')
+})
+
+test('C2：diffRoundTrip 纳入 importance（量化漂移要能在写盘前被抓出来）', () => {
+  const drift = diffRoundTrip(
+    [{ id: 'z1', text: '正文', title: 't', importance: 0.67 }],
+    [{ id: 'z1', text: '正文', title: 't', importance: 0.666 }],
+  )
+  assert.ok(drift.some((p) => /importance/.test(p)), `importance 漂移应报差异：${drift.join('；')}`)
+  const same = diffRoundTrip(
+    [{ id: 'z1', text: '正文', importance: 0.5 }],
+    [{ id: 'z1', text: '正文' }],
+  )
+  assert.deepEqual(same, [], '0.5 默认值与缺省等价（序列化省略不算漂移）')
 })
