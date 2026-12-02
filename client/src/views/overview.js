@@ -26,7 +26,7 @@ function UpdateNotes({ st, toast }) {
       ) : null}
       {upd && upd.newer ? (
         <div className="ab-note warn">
-          <div><b>有新版本 v{upd.latest}</b>（现在是 v{upd.current}）。在 PowerShell 里运行下面这行，然后重启 DSH；设置、人格、记忆都会保留。</div>
+          <div><b>有新版本 v{upd.latest}</b>（现在是 v{upd.current}）。在终端里运行下面这行（命令已按当前平台与 profile 生成），然后重启 DSH；设置、人格、记忆都会保留。</div>
           <div className="ab-flex" style={{ marginTop: 6 }}>
             <code style={{ flex: '1 1 220px', minWidth: 0, fontSize: 11.5, wordBreak: 'break-all' }}>{upd.command}</code>
             <Btn small onClick={() => copy(upd.command, toast, '复制好了')}>复制</Btn>
