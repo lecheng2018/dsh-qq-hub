@@ -177,14 +177,28 @@ export function parseUserAnswer(text, question) {
  * 创建提问登记器与状态机
  */
 export function createQuestionRegistry({ deliver, ownerQQ, timeoutMs = 300_000, log } = {}) {
-  // chatId → { questions, resolve, reject, timer, createdAt, sessionId }
+  // chatId → entry[]。审计 C-4（2026-12-02）：同一聊天的并发提问按 (chatId, sessionId)
+  // 排队 FIFO，后到的提问不再顶掉先到的（旧实现新 ask 直接 cancel 旧 entry，
+  // 两个并行回合互相取消，谁都得不着答案）；回复按队头消费。
   const pending = new Map()
+
+  function queueOf(chatId) {
+    return pending.get(chatId) || []
+  }
+
+  function removeEntry(chatId, entry) {
+    const arr = pending.get(chatId)
+    if (!arr) return
+    const next = arr.filter((e) => e !== entry)
+    if (next.length) pending.set(chatId, next)
+    else pending.delete(chatId)
+  }
 
   /**
    * 检查指定聊天是否有挂起的提问
    */
   function has(chatId) {
-    return pending.has(chatId)
+    return queueOf(chatId).length > 0
   }
 
   /**
@@ -199,10 +213,7 @@ export function createQuestionRegistry({ deliver, ownerQQ, timeoutMs = 300_000, 
       throw new Error('提问请求必须包含至少一个问题')
     }
 
-    // 若当前会话已有未完成提问，先将其取消
-    if (pending.has(chatId)) {
-      cancel(chatId, '收到新的提问请求，旧提问已失效')
-    }
+    // 审计 C-4：不再「新提问 cancel 旧提问」——同聊天排队，队头先答。
 
     const sessionId = req.agent?.session?.id || req.agent?.id || ''
 
@@ -220,8 +231,8 @@ export function createQuestionRegistry({ deliver, ownerQQ, timeoutMs = 300_000, 
       }
       const arm = () => {
         entry.timer = setTimeout(() => {
-          if (pending.get(chatId) !== entry) return
-          pending.delete(chatId)
+          if (!queueOf(chatId).includes(entry)) return
+          removeEntry(chatId, entry)
           log?.warn?.(`[questions] 提问超时 (${chatId}): ${questions.map((qq) => qq.question).join('; ')}`)
           // 超时给出默认空答案回填（已答的部分保留），不让模型永久挂死
           resolve({
@@ -242,14 +253,16 @@ export function createQuestionRegistry({ deliver, ownerQQ, timeoutMs = 300_000, 
       // 如果外部 signal abort 了
       if (req.signal) {
         req.signal.addEventListener('abort', () => {
-          if (pending.get(chatId) !== entry) return
-          pending.delete(chatId)
+          if (!queueOf(chatId).includes(entry)) return
+          removeEntry(chatId, entry)
           clearTimeout(entry.timer)
           reject(new Error('提问已被中止'))
         }, { once: true })
       }
 
-      pending.set(chatId, entry)
+      const arr = pending.get(chatId) || []
+      arr.push(entry)
+      pending.set(chatId, arr)
       arm()
 
       // 即刻投递第 1 题卡片
@@ -268,7 +281,7 @@ export function createQuestionRegistry({ deliver, ownerQQ, timeoutMs = 300_000, 
    * @returns {boolean} 是否被提问状态机消费
    */
   function handleReply(chatId, text, userId) {
-    const entry = pending.get(chatId)
+    const entry = queueOf(chatId)[0]
     if (!entry) return false
 
     // 发送者校验（缺陷：群里任何成员都能替主人回答提问）：提问面向主人，配置了主人 QQ
@@ -288,8 +301,8 @@ export function createQuestionRegistry({ deliver, ownerQQ, timeoutMs = 300_000, 
       if (entry.qIdx < questions.length) {
         clearTimeout(entry.timer)
         entry.timer = setTimeout(() => {
-          if (pending.get(chatId) !== entry) return
-          pending.delete(chatId)
+          if (!queueOf(chatId).includes(entry)) return
+          removeEntry(chatId, entry)
           log?.warn?.(`[questions] 提问超时 (${chatId})`)
           entry.resolve({ answers: questions.map((qq) => entry.answers.find((a) => a.id === qq.id) || { id: qq.id, selected: [] }) })
           if (typeof deliver === 'function') deliver(chatId, '⏰ 提问已超时（5分钟未答），已跳过本次提问继续执行。').catch(() => {})
@@ -301,8 +314,8 @@ export function createQuestionRegistry({ deliver, ownerQQ, timeoutMs = 300_000, 
         return true
       }
 
-      pending.delete(chatId)
       clearTimeout(entry.timer)
+      removeEntry(chatId, entry)
       log?.info?.(`[questions] 收到提问答案 (${chatId}):`, JSON.stringify(entry.answers))
       entry.resolve({ answers: entry.answers })
 
@@ -314,8 +327,8 @@ export function createQuestionRegistry({ deliver, ownerQQ, timeoutMs = 300_000, 
       }
       return true
     } catch (error) {
-      pending.delete(chatId)
       clearTimeout(entry.timer)
+      removeEntry(chatId, entry)
       log?.warn?.(`[questions] 解析用户答案出错:`, error.message)
       entry.reject(error)
       return true
@@ -323,24 +336,30 @@ export function createQuestionRegistry({ deliver, ownerQQ, timeoutMs = 300_000, 
   }
 
   /**
-   * 取消提问
+   * 取消提问（审计 C-4：收掉该聊天的整条队列）
    */
   function cancel(chatId, reason = '提问已取消') {
-    const entry = pending.get(chatId)
-    if (!entry) return false
+    const arr = pending.get(chatId)
+    if (!arr || !arr.length) return false
     pending.delete(chatId)
-    clearTimeout(entry.timer)
-    entry.reject(new Error(reason))
+    for (const entry of arr) {
+      clearTimeout(entry.timer)
+      entry.reject(new Error(reason))
+    }
     return true
   }
 
   /**
-   * 取消指定 session 的挂起
+   * 取消指定 session 的挂起（只收匹配会话，队列里其它会话保留）
    */
   function cancelBySession(sessionId, reason = '会话重置') {
-    for (const [chatId, entry] of pending.entries()) {
-      if (entry.sessionId === sessionId) {
-        cancel(chatId, reason)
+    for (const [chatId, arr] of [...pending.entries()]) {
+      const doomed = arr.filter((e) => e.sessionId === sessionId)
+      if (!doomed.length) continue
+      for (const entry of doomed) {
+        removeEntry(chatId, entry)
+        clearTimeout(entry.timer)
+        entry.reject(new Error(reason))
       }
     }
   }
@@ -356,6 +375,6 @@ export function createQuestionRegistry({ deliver, ownerQQ, timeoutMs = 300_000, 
     cancel,
     cancelBySession,
     dispose,
-    pendingCount: () => pending.size
+    pendingCount: () => [...pending.values()].reduce((n, arr) => n + arr.length, 0)
   }
 }

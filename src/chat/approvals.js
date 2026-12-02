@@ -12,8 +12,10 @@ let nextApprovalId = 1
 /**
  * 格式化审批卡文本
  * @param {object} entry 审批条目
+ * @param {{timeoutMs?: number}} [meta] 审计 C-4：有效期秒数随 timeoutMs 动态渲染（不再写死 60）
  */
-export function formatApprovalCard(entry) {
+export function formatApprovalCard(entry, { timeoutMs = 60_000 } = {}) {
+  const seconds = Math.max(1, Math.round(Number(timeoutMs) / 1000 || 60))
   const parts = []
   parts.push(`📋 待审批操作 #${entry.id}`)
   parts.push(`🔧 工具：${entry.toolName}`)
@@ -31,7 +33,9 @@ export function formatApprovalCard(entry) {
   }
 
   parts.push(`\n✅ 回复「同意」放行（或 yes / y）\n❌ 回复「拒绝」拦下（或 no / n）`)
-  parts.push(`有多条待办时带上编号，例如「同意 #${entry.id}」（60 秒内有效）`)
+  parts.push(`有多条待办时带上编号，例如「同意 #${entry.id}」（${seconds} 秒内有效）`)
+  // 审计 C-4：本会话同类操作可一次放行，省得主人反复被同一种工具打断。
+  parts.push(`💡 想这次都不用再问：回复「同意 #${entry.id} 并不再问」（只免本会话同类工具）`)
   // 审计 S09：过去只校验「回复者是不是主人」，不校验在哪个会话回复——主人在群里
   // 回「同意」也会放行，等于把高危操作的批准权开放给了群消息链路。
   // 现在绑定发卡私聊，文案先把去处写清楚。
@@ -46,6 +50,17 @@ export function formatApprovalCard(entry) {
  */
 export function parseApprovalCommand(text) {
   const t = String(text || '').trim().toLowerCase()
+
+  // 审计 C-4（2026-12-02）：「同意 #3 并不再问」「都同意」——批准并给本会话同类工具发放行证。
+  // 必须排在普通「同意」之前（否则前缀被 approve 分支吞掉）。
+  const alwaysMatch = t.match(/^(?:同意|通过|允许|放行|批准|yes|ok)\s*(?:#\s*(\d+)\s*)?(?:并\s*|且\s*)?(?:本会话\s*)?不再(?:问|询问)/i)
+  if (alwaysMatch) {
+    return { action: 'approve-always', id: alwaysMatch[1] ? parseInt(alwaysMatch[1], 10) : undefined }
+  }
+  const allMatch = t.match(/^(?:都|全部|总是)(?:同意|通过|放行)(?:\s*#\s*(\d+))?$/i)
+  if (allMatch) {
+    return { action: 'approve-always', id: allMatch[1] ? parseInt(allMatch[1], 10) : undefined }
+  }
 
   // 匹配：通过 #1, 同意 2, 放行, pass 1, yes, ok #3
   const approveMatch = t.match(/^(?:通过|同意|允许|放行|批准|pass|yes|ok|y)\s*(?:#?(\d+))?$/i)
@@ -77,9 +92,13 @@ function extractDisplayReason(displayReason) {
 /**
  * 创建审批管理器
  */
-export function createApprovalRegistry({ deliver, ownerQQ, timeoutMs = 60_000, log } = {}) {
+export function createApprovalRegistry({ deliver, ownerQQ, timeoutMs = 180_000, log } = {}) {
   // id (number) → { id, toolName, reason, command, args, resolve, timer, createdAt, sessionId, chatId }
   const pending = new Map()
+  // 审计 C-4（2026-12-02）：「同意并本会话不再问」的进程内放行证：
+  // Map<sessionId, Set<toolName>>。只在宿主进程生命周期内有效，插件重载即失效；
+  // 只免同类工具、只免这一个会话，跨会话/换工具照常审批。
+  const grants = new Map()
 
   /**
    * 注册一项审批请求并返回 Promise<'allowed-once'|'rejected'>
@@ -96,10 +115,17 @@ export function createApprovalRegistry({ deliver, ownerQQ, timeoutMs = 60_000, l
       return 'rejected'
     }
 
+    const toolName = String(req?.toolName || 'unknown')
+    // 本会话已放行同类工具：不发卡、不挂起，直接走 DSH 的 allowed-once 语义。
+    if (sessionId && grants.get(String(sessionId))?.has(toolName)) {
+      log?.debug?.(`[approvals] 会话 ${sessionId} 已放行 ${toolName}（不再询问）`)
+      return 'allowed-once'
+    }
+
     const resolvedReason = String(reason || extractDisplayReason(req?.displayReason) || req?.reason || '').trim()
     const entry = {
       id,
-      toolName: req?.toolName || 'unknown',
+      toolName,
       reason: resolvedReason,
       command: command || req?.arguments?.command || '',
       args: args || req?.arguments || null,
@@ -109,7 +135,7 @@ export function createApprovalRegistry({ deliver, ownerQQ, timeoutMs = 60_000, l
       createdAt: Date.now()
     }
 
-    const cardText = formatApprovalCard(entry)
+    const cardText = formatApprovalCard(entry, { timeoutMs })
 
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
@@ -218,11 +244,19 @@ export function createApprovalRegistry({ deliver, ownerQQ, timeoutMs = 60_000, l
     pending.delete(target.id)
     clearTimeout(target.timer)
 
-    if (parsed.action === 'approve') {
-      log?.info?.(`[approvals] 主人批准了操作 #${target.id} (${target.toolName})`)
+    if (parsed.action === 'approve' || parsed.action === 'approve-always') {
+      // 审计 C-4：「同意并本会话不再问」——发放行证（进程内、限会话、限同类工具）。
+      if (parsed.action === 'approve-always' && target.sessionId) {
+        const key = String(target.sessionId)
+        if (!grants.has(key)) grants.set(key, new Set())
+        grants.get(key).add(String(target.toolName || 'unknown'))
+      }
+      log?.info?.(`[approvals] 主人批准了操作 #${target.id} (${target.toolName})${parsed.action === 'approve-always' ? '，本会话同类不再问' : ''}`)
       target.resolve('allowed-once')
       if (typeof deliver === 'function') {
-        deliver(chatId, `✅ 已批准操作 #${target.id} (${target.toolName})，继续执行。`).catch(() => {})
+        deliver(chatId, parsed.action === 'approve-always'
+          ? `✅ 已批准操作 #${target.id} (${target.toolName})，本会话同类操作不再问，继续执行。`
+          : `✅ 已批准操作 #${target.id} (${target.toolName})，继续执行。`).catch(() => {})
       }
     } else {
       log?.info?.(`[approvals] 主人拒绝了操作 #${target.id} (${target.toolName})`)
@@ -244,6 +278,7 @@ export function createApprovalRegistry({ deliver, ownerQQ, timeoutMs = 60_000, l
       entry.resolve('cancelled')
     }
     pending.clear()
+    grants.clear() // 放行证随插件生命周期作废（审计 C-4）
   }
 
   return {
