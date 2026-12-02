@@ -204,26 +204,37 @@ export function createQuestionRegistry({ deliver, ownerQQ, timeoutMs = 300_000, 
       cancel(chatId, '收到新的提问请求，旧提问已失效')
     }
 
-    const cardText = formatBatchQuestions(questions)
     const sessionId = req.agent?.session?.id || req.agent?.id || ''
 
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        if (!pending.has(chatId)) return
-        pending.delete(chatId)
-        log?.warn?.(`[questions] 提问超时 (${chatId}): ${questions.map((q) => q.question).join('; ')}`)
-        // 超时给出默认空答案回填，不让模型永久挂死
-        resolve({
-          answers: questions.map((q) => ({ id: q.id, selected: [] }))
-        })
-        if (typeof deliver === 'function') {
-          deliver(chatId, '⏰ 提问已超时（5分钟未答），已跳过本次提问继续执行。').catch(() => {})
-        }
-      }, timeoutMs)
+      const entry = {
+        chatId,
+        sessionId,
+        questions,
+        qIdx: 0, // 审计 C-3（2026-12-02）：多题不再是「一张卡只收第 1 答」——逐题串行收集
+        answers: [],
+        resolve,
+        reject,
+        timer: null,
+        createdAt: Date.now(),
+      }
+      const arm = () => {
+        entry.timer = setTimeout(() => {
+          if (pending.get(chatId) !== entry) return
+          pending.delete(chatId)
+          log?.warn?.(`[questions] 提问超时 (${chatId}): ${questions.map((qq) => qq.question).join('; ')}`)
+          // 超时给出默认空答案回填（已答的部分保留），不让模型永久挂死
+          resolve({
+            answers: questions.map((qq) => entry.answers.find((a) => a.id === qq.id) || { id: qq.id, selected: [] }),
+          })
+          if (typeof deliver === 'function') {
+            deliver(chatId, '⏰ 提问已超时（5分钟未答），已跳过本次提问继续执行。').catch(() => {})
+          }
+        }, timeoutMs)
+      }
 
       // T3.6：进来就已 abort → 早退（不发卡、不挂 pending；否则主人会收到早已过期的提问卡）
       if (req.signal?.aborted) {
-        clearTimeout(timer)
         reject(new Error('提问已被中止'))
         return
       }
@@ -231,26 +242,19 @@ export function createQuestionRegistry({ deliver, ownerQQ, timeoutMs = 300_000, 
       // 如果外部 signal abort 了
       if (req.signal) {
         req.signal.addEventListener('abort', () => {
-          if (!pending.has(chatId)) return
+          if (pending.get(chatId) !== entry) return
           pending.delete(chatId)
-          clearTimeout(timer)
+          clearTimeout(entry.timer)
           reject(new Error('提问已被中止'))
         }, { once: true })
       }
 
-      pending.set(chatId, {
-        chatId,
-        sessionId,
-        questions,
-        resolve,
-        reject,
-        timer,
-        createdAt: Date.now()
-      })
+      pending.set(chatId, entry)
+      arm()
 
-      // 即刻投递提问卡片
+      // 即刻投递第 1 题卡片
       if (typeof deliver === 'function') {
-        Promise.resolve(deliver(chatId, cardText)).catch((error) => {
+        Promise.resolve(deliver(chatId, formatQuestionCard(questions[0], { index: 1, total: questions.length }))).catch((error) => {
           log?.warn?.(`[questions] 发送提问卡片失败 (${chatId}):`, error.message)
         })
       }
@@ -272,34 +276,46 @@ export function createQuestionRegistry({ deliver, ownerQQ, timeoutMs = 300_000, 
     const owner = typeof ownerQQ === 'function' ? String(ownerQQ() || '') : String(ownerQQ || '')
     if (owner && String(userId || '') !== owner) return false
 
-    pending.delete(chatId)
-    clearTimeout(entry.timer)
+    const questions = entry.questions
 
     try {
-      const rawText = String(text || '').trim()
-      const answers = []
+      // 审计 C-3：逐题串行——这条回复只解析给当前问；没问完就继续挂起并追问下一题。
+      const current = questions[entry.qIdx]
+      const parsed = parseUserAnswer(String(text || '').trim(), current)
+      entry.answers.push({ id: current.id, ...parsed })
+      entry.qIdx += 1
 
-      // 目前大模型每次提问多数是 1 个问题，若是多个问题，一次回复先解析给第 1 题
-      entry.questions.forEach((q, idx) => {
-        if (idx === 0) {
-          const parsed = parseUserAnswer(rawText, q)
-          answers.push({ id: q.id, ...parsed })
-        } else {
-          answers.push({ id: q.id, selected: [] })
+      if (entry.qIdx < questions.length) {
+        clearTimeout(entry.timer)
+        entry.timer = setTimeout(() => {
+          if (pending.get(chatId) !== entry) return
+          pending.delete(chatId)
+          log?.warn?.(`[questions] 提问超时 (${chatId})`)
+          entry.resolve({ answers: questions.map((qq) => entry.answers.find((a) => a.id === qq.id) || { id: qq.id, selected: [] }) })
+          if (typeof deliver === 'function') deliver(chatId, '⏰ 提问已超时（5分钟未答），已跳过本次提问继续执行。').catch(() => {})
+        }, timeoutMs)
+        if (typeof deliver === 'function') {
+          Promise.resolve(deliver(chatId, formatQuestionCard(questions[entry.qIdx], { index: entry.qIdx + 1, total: questions.length })))
+            .catch((error) => log?.warn?.(`[questions] 发送追问卡片失败 (${chatId}):`, error.message))
         }
-      })
+        return true
+      }
 
-      log?.info?.(`[questions] 收到提问答案 (${chatId}):`, JSON.stringify(answers))
-      entry.resolve({ answers })
+      pending.delete(chatId)
+      clearTimeout(entry.timer)
+      log?.info?.(`[questions] 收到提问答案 (${chatId}):`, JSON.stringify(entry.answers))
+      entry.resolve({ answers: entry.answers })
 
       // 回复一条即时提示给用户
       if (typeof deliver === 'function') {
-        const first = answers[0]
+        const first = entry.answers[0]
         const choiceText = first.selected.length ? `[${first.selected.join(', ')}]` : (first.custom ? `"${first.custom}"` : '已提交')
         deliver(chatId, `✅ 收到回答 ${choiceText}，AI 继续处理中...`).catch(() => {})
       }
       return true
     } catch (error) {
+      pending.delete(chatId)
+      clearTimeout(entry.timer)
       log?.warn?.(`[questions] 解析用户答案出错:`, error.message)
       entry.reject(error)
       return true
