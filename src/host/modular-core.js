@@ -1161,7 +1161,12 @@ export function createModularCore({
           : curBuf.filter((x) => Number(x.t || 0) > groupFreshLastAt)
         const drift = afterAnchor.filter((x) => !x.self && !x.officialBot).length
         const hasExplicitReply = /<reply[:：]\s*[^<>|\n]{1,40}?>|\[reply[:：]\s*[^\]\[|\n]{1,40}?\]/.test(reply)
-        if (drift >= 6 && !hasExplicitReply) {
+        // M5：`autoReply` 是 groupPromptContent 按「本轮唯一直接叫她的人」算出来的指代对象
+        // （prompt-context.js:134），投递层会把它挂到首条气泡上——这类回复**不是**无引用穿越发言。
+        // 旧判定只看「没自带引用」就把 drift ≥ 6 一律丢掉，于是「有人单点追问她、但她生成慢」
+        // 的正常回答被误杀（真机：追问石沉大海）。下面 :1151 的 groupTriggerReply 补挂发生在
+        // 本判定之后，所以没人叫她（autoReply 仍为 null）的长漂移插话照旧拦下，防线没松。
+        if (drift >= 6 && !hasExplicitReply && !autoReply) {
           log.info(`${turn.chatKey}：生成期间群里已新增 ${drift} 条消息且回复未带引用，放弃发送以免穿越发言`)
           terminalResult = { state: 'skipped', reason: 'reply-drift' }
           return null
