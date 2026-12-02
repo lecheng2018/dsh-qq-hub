@@ -10,12 +10,13 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { createOutbound } from '../src/chat/outbound.js'
 import { parseReply } from '../src/chat/reply.js'
+import { dataDir } from '../src/core/store.js'
 
 const log = { info() {}, warn() {}, debug() {} }
 
@@ -105,7 +106,10 @@ test('S01 · 不存在的本机路径也不泄露"文件存在与否"', async ()
 })
 
 test('P2 · 显式传 allowLocal: true 或通过模块发送桥发送本机图片继续可用', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'mod-img-'))
+  // 审计 S-2 后 allowLocal 的契约是「面板允许目录 + 内部缓存豁免」，不再是任意本机路径：
+  // 用例落在豁免的 modules-data 缓存里，发送语义与断言和旧版完全一致。
+  const dir = join(dataDir('modules-data'), 'bridge-img-probe')
+  mkdirSync(dir, { recursive: true })
   try {
     const pngPath = join(dir, 'test.png')
     writeFileSync(pngPath, Buffer.from('FAKE-PNG-DATA'))

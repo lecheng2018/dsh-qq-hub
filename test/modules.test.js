@@ -57,6 +57,18 @@ export default {
       await api.sendVoiceFile('private:10000001', v, '[测试语音]')
       return { ok: true }
     })
+    // 审计 S-2：api.sendImage 本机路径必须过目录白名单（内部缓存豁免）
+    api.route('/img-outside', async () => {
+      let message = 'sent-anyway'
+      try { const r = await api.sendImage('private:10000001', '/etc/passwd'); message = r ? 'sent' : String((r && r.message) || 'no-receipt') } catch (error) { message = error.message }
+      return { ok: false, message }
+    })
+    api.route('/img-cache', async () => {
+      const png = api.dataDir('gen.png')
+      writeFileSync(png, Buffer.from('89504e470d0a1a0a', 'hex'))
+      const r = await api.sendImage('private:10000001', png)
+      return { ok: Boolean(r) }
+    })
   },
 }`
 const sentTo = (id) => mock.calls.filter((c) => c.action === 'send_private_msg' && String(c.params.user_id) === String(id)).map((c) => c.params.message.map((s) => s.data.text).join(''))
@@ -436,4 +448,11 @@ test('#52 模块 API：api.sendVoiceFile 把音频文件当语音条发', async 
   await fake.call('/ext/sender/voice')
   const call = mock.sent('send_private_msg').filter((c) => c.params.message.some((s) => s.type === 'record' && String(s.data.file).startsWith('base64://'))).at(-1)
   assert.ok(call, '语音条发出去了')
+})
+
+test('审计 S-2：api.sendImage 允许目录外的本机路径被拒，模块缓存内放行', async () => {
+  const bad = (await fake.call('/ext/sender/img-outside')).json()
+  assert.match(String(bad.message), /不在允许发送的目录里/, '/etc/passwd 不能经 api.sendImage 发出去')
+  const good = (await fake.call('/ext/sender/img-cache')).json()
+  assert.equal(good.ok, true, 'api.dataDir()（modules-data）内的图片照常发')
 })

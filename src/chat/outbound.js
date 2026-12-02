@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs'
+import { isAbsolute } from 'node:path'
 import { createFaces, textToSegments, stripFaceTags, speakableText, dedupeFaces } from './faces.js'
 import { expandMentions, hasMention } from './mentions.js'
 import { fetchImage } from '../core/net.js'
+import { assertSendableFile } from './outbound-files.js'
 
 // 回复发送所需的 OneBot 段编排；物理发送只经注入的 Shared Outbox。
 export function createOutbound({ getConfig, log, onebot, outbox, groups, stickers, tts, interaction, hooks, onStats, deliveryContext, faces: sharedFaces, captureOnly, onMessageSent, turnStickers }) {
@@ -147,6 +149,10 @@ export function createOutbound({ getConfig, log, onebot, outbox, groups, sticker
     try {
       const allowLocal = opts?.allowLocal === true
       if (!allowLocal && !modelImageSrcAllowed(String(src))) throw new Error('模型回复里的图片只支持 http(s) 或 base64 地址')
+      // 审计 S-2（2026-12-02）：allowLocal 是模块/桥接通路的口子，本机绝对路径必须过
+      // 目录白名单（面板允许目录 + 内部缓存豁免）并受 10MB 上限约束——api.sendImage
+      // 拿 /etc/passwd 当图片发出去的口子从这关掉（modules.js 与 module-send-bridge 共用）。
+      if (allowLocal && isAbsolute(String(src).trim())) assertSendableFile(getConfig(), String(src), { maxBytes: 10 * 1024 * 1024 })
       const buf = await fetchImage(src, { maxBytes: 10 * 1024 * 1024, allowLocal })
       return sendSegments(chatId, [...quote(replyId), ...mention(userId), { type: 'image', data: { file: 'base64://' + buf.toString('base64') } }], `[图片] ${String(src).slice(-40)}`, { sourceModuleId: opts?.sourceModuleId })
     } catch (error) {
