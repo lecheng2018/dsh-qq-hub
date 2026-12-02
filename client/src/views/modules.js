@@ -4,6 +4,7 @@ import { useField } from '../ui/form.js'
 import { API } from '../core/api-base.js'
 import { clone, setPath, getPath, timeAgo, copy, cx } from '../core/utils.js'
 import { get, post } from '../core/http.js'
+import { normalizePanelCall, isPanelCallAllowed } from '../domain/panel-calls.js'
 
 /**
  * 审计 C-1（2026-12-02）：本视图所有直连 /save 一律带并发版本号（st.saveRev）。
@@ -536,7 +537,16 @@ function ExtPanel({ m, st, settings, draftSettings, setSettings, toast, reload, 
       .then((src) => {
         // 内置模块的路由在 /qq-hub/api/ 下（没有 /ext/ 前缀），用户自己写的才在 /ext/<id> 下
         const base = m.builtin && m.running === 'builtin' ? '' : '/ext/' + m.id
-        const call = (p, body) => (body === undefined ? get(base + p) : post(base + p, body))
+        // 审计 S-5（2026-12-02）：面板是同源同权限求值的（不是沙箱）。内置模块请求无
+        // /ext/ 前缀隔离，必须过「跨路由白名单」——不然任意 panel.js 拼个路径就能打
+        // 别的模块甚至面板核心接口。扩展面板带前缀天然隔离，不额外拦截。
+        // 拒绝时返回同构对象，面板代码 r.ok 判法不变。
+        const call = (p, body) => {
+          const norm = normalizePanelCall(String(p || ''))
+          if (!norm) return Promise.resolve({ ok: false, message: '面板请求路径不合法（只能用 / 开头的本插件接口路径）' })
+          if (base === '' && !isPanelCallAllowed(m.id, norm)) return Promise.resolve({ ok: false, message: `模块 ${m.id} 的面板没有登记 ${norm} 接口白名单（跨路由需审查后加入 panel-calls.js）` })
+          return (body === undefined ? get(base + p) : post(base + p, body))
+        }
         // NumInput / ListInput 一起交给模块面板：它们自带「输入过程不归一、失焦才写完」的语义，
         // 模块自己写数字框时不用再重复踩那个坑（贴吧面板的浏览间隔曾经失焦被夹回 10）。
         const ui = { Card, Btn, Switch, Row, Empty, Select, Seg, Range, ListInput, NumInput }
@@ -550,7 +560,11 @@ function ExtPanel({ m, st, settings, draftSettings, setSettings, toast, reload, 
   if (err) return <div className="ab-note err">面板加载失败：{err}</div>
   if (!Comp) return <Empty icon="⏳" text="加载中…" />
   const save = async (patch) => { const r = await saveCfg(st, { ext: { [m.id]: patch } }, toast, reload); if (!r) return; toast(r.ok === false ? r.message : '保存好了', r.ok === false ? 'err' : 'ok'); reload() }
-  return <PanelBoundary><Comp settings={settings} draftSettings={draftSettings} setSettings={setSettings} save={save} toast={toast} reload={reload} draft={draft} setDraft={setDraft} /></PanelBoundary>
+  return <Fragment>
+    {/* 审计 S-5：如实提示权限模型——面板代码在本页同源同权限执行，不是沙箱 */}
+    <div className="ab-note">⚠️ 模块面板与本页面同源同权限运行（new Function 求值，不是沙箱）；内置模块的面板请求仅能调用已登记白名单的接口。</div>
+    <PanelBoundary><Comp settings={settings} draftSettings={draftSettings} setSettings={setSettings} save={save} toast={toast} reload={reload} draft={draft} setDraft={setDraft} /></PanelBoundary>
+  </Fragment>
 }
 
 function ExtPage({ st, draft, setDraft, toast, reload, mod, embedded }) {
