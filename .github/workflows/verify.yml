@@ -47,6 +47,11 @@ jobs:
       - name: Run Static Checks
         run: npm run lint
 
+      # 审计 E4（2026-12-02）：--tree 全树存量扫描（假号形态/allowlist 放行），
+      # 防 2026-11-23 那类裸 QQ 号/群号进仓。无需依赖安装，纯 git+node。
+      - name: Scan Repository For Bare Numbers
+        run: node scripts/check-numbers.mjs --tree
+
       - name: Run All Tests
         run: npm run test:all
 
