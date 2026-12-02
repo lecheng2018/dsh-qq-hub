@@ -3069,6 +3069,26 @@ function SpeakUp({ st, draft, setDraft, toast }) {
   ));
 }
 
+// client/src/domain/panel-calls.js
+function normalizePanelCall(p) {
+  const raw = String(p ?? "").trim();
+  if (!raw) return "";
+  if (raw.startsWith("//") || /^[a-z][a-z0-9+.-]*:/i.test(raw)) return "";
+  const path = raw.split("?")[0].split("#")[0];
+  if (!path.startsWith("/")) return "";
+  if (path.split("/").includes("..")) return "";
+  return path;
+}
+var BUILTIN_PANEL_CALL_PREFIXES = {
+  "memory-privacy": ["/memory-privacy/", "/memory/delete"],
+  "purpose": ["/purpose/"],
+  "token-billing": ["/token-usage"]
+};
+function isPanelCallAllowed(moduleId, normalizedPath) {
+  const prefixes = BUILTIN_PANEL_CALL_PREFIXES[String(moduleId || "")] || [];
+  return prefixes.some((pre) => normalizedPath === pre || normalizedPath.startsWith(pre));
+}
+
 // client/src/views/modules.js
 async function saveCfg(st, body, toast, reload) {
   const r = await post("/save", { ...body, rev: st && st.saveRev });
@@ -3475,7 +3495,12 @@ function ExtPanel({ m, st, settings, draftSettings, setSettings, toast, reload, 
     setComp(null);
     fetch(API + "/modules/panel?id=" + encodeURIComponent(m.id) + "&t=" + Date.now(), { cache: "no-store" }).then((r) => r.ok ? r.text() : Promise.reject(new Error("读不到 panel.js"))).then((src) => {
       const base = m.builtin && m.running === "builtin" ? "" : "/ext/" + m.id;
-      const call = (p, body) => body === void 0 ? get(base + p) : post(base + p, body);
+      const call = (p, body) => {
+        const norm = normalizePanelCall(String(p || ""));
+        if (!norm) return Promise.resolve({ ok: false, message: "面板请求路径不合法（只能用 / 开头的本插件接口路径）" });
+        if (base === "" && !isPanelCallAllowed(m.id, norm)) return Promise.resolve({ ok: false, message: `模块 ${m.id} 的面板没有登记 ${norm} 接口白名单（跨路由需审查后加入 panel-calls.js）` });
+        return body === void 0 ? get(base + p) : post(base + p, body);
+      };
       const ui = { Card, Btn, Switch, Row, Empty, Select, Seg, Range, ListInput, NumInput };
       const C = new Function("React", "h", "ui", "call", src)(React, h, ui, call);
       if (typeof C !== "function") throw new Error("panel.js 最后要 return 一个组件（函数）");
@@ -3493,7 +3518,7 @@ function ExtPanel({ m, st, settings, draftSettings, setSettings, toast, reload, 
     toast(r.ok === false ? r.message : "保存好了", r.ok === false ? "err" : "ok");
     reload();
   };
-  return /* @__PURE__ */ h(PanelBoundary, null, /* @__PURE__ */ h(Comp, { settings, draftSettings, setSettings, save, toast, reload, draft, setDraft }));
+  return /* @__PURE__ */ h(Fragment, null, /* @__PURE__ */ h("div", { className: "ab-note" }, "⚠️ 模块面板与本页面同源同权限运行（new Function 求值，不是沙箱）；内置模块的面板请求仅能调用已登记白名单的接口。"), /* @__PURE__ */ h(PanelBoundary, null, /* @__PURE__ */ h(Comp, { settings, draftSettings, setSettings, save, toast, reload, draft, setDraft })));
 }
 function ExtPage({ st, draft, setDraft, toast, reload, mod, embedded }) {
   const m = (st.modules || []).find((x) => x.id === mod);
