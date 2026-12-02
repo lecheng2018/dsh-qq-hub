@@ -72,11 +72,28 @@ test('T2.2：route(path, handler, { sideEffect: true }) 的 GET 真被 405 拦�
   assert.match(String(post.body), /"hit":true/, 'POST 正常进 handler')
 })
 
-test('T2.2：sideEffect: false / 未声明的只读路由 GET 仍放行（防清单扩散误伤）', async () => {
+test('T2.2 / S-3：显式 sideEffect:false 放行；未声明的面板精确路由默认副作用（GET 405）', async () => {
   const readOnly = kitWithRoute('/test-read', { sideEffect: false })
   assert.equal((await call(readOnly, 'GET', '/qq-hub/api/test-read')).statusCode, 200)
+  const byMethod = kitWithRoute('/test-get-decl', { method: 'GET' })
+  assert.equal((await call(byMethod, 'GET', '/qq-hub/api/test-get-decl')).statusCode, 200, 'method:GET 等价只读声明')
   const plain = kitWithRoute('/test-plain', {})
-  assert.equal((await call(plain, 'GET', '/qq-hub/api/test-plain')).statusCode, 200)
+  assert.equal((await call(plain, 'GET', '/qq-hub/api/test-plain')).statusCode, 405, '白名单翻转：未声明默认按副作用')
+  assert.equal((await call(plain, 'POST', '/qq-hub/api/test-plain')).statusCode, 200)
+})
+
+test('S-3：READ_ONLY 名单里的面板只读路由不声明也放行 GET', () => {
+  const guard = createPanelGuard({ getConfig: () => ({}), log, prefix: '/qq-hub/api' })
+  for (const path of ['/qq-hub/api/state', '/qq-hub/api/logs', '/qq-hub/api/personas', '/qq-hub/api/panel/chats']) {
+    assert.equal(guard.check({ method: 'GET', url: path, headers: { host: HOST } }).ok, true, `${path} 应可 GET`)
+  }
+})
+
+test('S-3：模块路由过渡口径——未声明暂放行，显式 true 才拦 GET', () => {
+  const guard = createPanelGuard({ getConfig: () => ({}), log, prefix: '/qq-hub/api' })
+  assert.equal(guard.check({ method: 'GET', url: '/qq-hub/api/user-mod/anything', headers: { host: HOST } }, { isModuleRoute: true, registeredSideEffect: undefined }).ok, true, '第三方未声明模块路由：过渡不 405')
+  assert.equal(guard.check({ method: 'GET', url: '/qq-hub/api/user-mod/wipe', headers: { host: HOST } }, { isModuleRoute: true, registeredSideEffect: true }).code, 405, '声明了副作用就拦')
+  assert.equal(guard.check({ method: 'GET', url: '/qq-hub/api/user-mod/view', headers: { host: HOST } }, { isModuleRoute: true, registeredSideEffect: false }).ok, true, '声明只读就放行')
 })
 
 test('T2.2：/memory/import 与 /persona/rebuild-stale 进副作用表，GET 405 / POST 放行', () => {
@@ -149,4 +166,64 @@ test('T2.2：distill 扩展 10 条写/LLM 路由 sideEffect: true，只读路由
     }
     assert.equal(writes.length, 10)
   } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+// —— 审计 S-3：全仓路由门禁扫描 ——
+// 所有 api.route 注册必须显式声明 sideEffect（或 method:'GET'）；唯一豁免是并行线
+// 禁改的 group-admin。另抽查关键写/读接口的声明方向正确（防止无脑全 true/false）。
+import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+
+function scanRouteCalls (dir) {
+  const out = []
+  const walk = (d) => {
+    for (const f of readdirSync(d, { withFileTypes: true })) {
+      if (f.name === 'node_modules') continue
+      const p = join(d, f.name)
+      if (f.isDirectory()) walk(p)
+      else if (/\.m?js$/.test(f.name)) {
+        const src = readFileSync(p, 'utf8')
+        let i = 0
+        while ((i = src.indexOf('api.route(', i + 10)) >= 0) {
+          let depth = 0
+          let q = null
+          let j = i + 9
+          for (; j < src.length; j++) {
+            const c = src[j]
+            if (q) { if (c === '\\') { j++; continue } if (c === q) q = null; continue }
+            if (c === "'" || c === '"' || c === '`') { q = c; continue }
+            if (c === '(') depth++
+            else if (c === ')') { depth--; if (!depth) break }
+          }
+          out.push({ file: p, call: src.slice(i, j + 1) })
+        }
+      }
+    }
+  }
+  walk(fileURLToPath(new URL(dir, import.meta.url)))
+  return out
+}
+
+test('S-3 全仓扫描：api.route 声明率 100%（仅 group-admin 并行线豁免）', () => {
+  const all = [...scanRouteCalls('../src/modules'), ...scanRouteCalls('../extensions')]
+  assert.ok(all.length >= 80, `应扫到全部模块路由注册，实际 ${all.length}`)
+  const undeclared = all
+    .filter(({ call }) => !/sideEffect\s*:|method\s*:/.test(call))
+    .map(({ file, call }) => `${file.replace(/^.*?dsh-qq-hub[\\/]/, '')} ${(call.match(/api\.route\(\s*'([^']+)'/) || [])[1] || '?'}`)
+  assert.deepEqual(undeclared, ['src/modules/group-admin/index.js /groups/roles'], '除并行线豁免外不得有未声明路由')
+})
+
+test('S-3 全仓扫描：关键写/读接口方向抽查（防一刀切）', () => {
+  const all = [...scanRouteCalls('../src/modules'), ...scanRouteCalls('../extensions')]
+  const declOf = (path) => {
+    const hit = all.find((r) => r.call.includes(`'${path}'`))
+    if (!hit) return null
+    return /sideEffect:\s*true/.test(hit.call) ? true : /sideEffect:\s*false/.test(hit.call) ? false : 'undeclared'
+  }
+  for (const w of ['/memory-privacy/clear-main', '/voice/test', '/token-usage/reset', '/diary/run', '/qzone/delete', '/sticker/upload', '/memory/delete', '/voice/install']) {
+    assert.equal(declOf(w), true, `${w} 必须声明为副作用`)
+  }
+  for (const r of ['/memories', '/token-usage', '/voice/asr-status', '/diary/friends', '/memory/recalls', '/memory-privacy/list', '/diary/history']) {
+    assert.equal(declOf(r), false, `${r} 应声明只读`)
+  }
 })

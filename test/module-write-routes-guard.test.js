@@ -71,11 +71,15 @@ test('S04 · 模块写接口的 POST 正常放行（面板合法流程不受影�
   }
 })
 
-test('S04 · 只读模块路由不受影响：GET 照常放行', () => {
+test('S04 · 只读模块路由不受影响：GET 照常放行（S-3 白名单后按登记元判定）', () => {
   for (const path of ['/memory-privacy/stats', '/memory-privacy/list', '/token-usage', '/voice/asr-status']) {
-    const r = guard.check(req('GET', `/qq-hub/api${path}`))
-    assert.equal(r.ok, true, `${path} 是只读路由，GET 应放行`)
+    // 生产分发（host.js）对模块路由带上 api.route 声明的 sideEffect——只读声明后放行
+    const r = guard.check(req('GET', `/qq-hub/api${path}`), { isModuleRoute: true, registeredSideEffect: false })
+    assert.equal(r.ok, true, `${path} 声明了只读，GET 应放行`)
   }
+  // 反向锁：模块路由若声明副作用，GET 仍 405
+  const w = guard.check(req('GET', '/qq-hub/api/memory-privacy/clear-main'), { isModuleRoute: true, registeredSideEffect: true })
+  assert.equal(w.code, 405)
 })
 
 test('S04 · 跨站 POST（Origin 不匹配）依然被 CSRF 拦下——方法约束不替代来源校验', () => {

@@ -112,7 +112,7 @@ test('B1 红线：业务 { ok:false } 保持 200（needConfirm / 部分成功 / 
     stale: { ok: false, code: 'stale', statusCode: 409, message: '配置已被别处保存' },
     plainOk: { ok: true, list: [] },
   }
-  for (const [k, v] of Object.entries(payloads)) kit.route('/r-' + k, () => v)
+  for (const [k, v] of Object.entries(payloads)) kit.route('/r-' + k, () => v, { sideEffect: false })
   const hit = async (path) => {
     const entry = registered.find((r) => r.path === '/qq-hub/api' + path)
     const res = fakeRes()

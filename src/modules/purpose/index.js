@@ -86,9 +86,9 @@ export default {
       if (r.outcome === 'muted') return { ok: false, message: '主人在私聊里让她闭嘴了' }
       if (r.outcome === 'disabled') return { ok: false, message: '目的引擎开关是关的' }
       return { ok: true, message: `这轮结束：${r.outcome}` }
-    })
-    api.route('/purpose/status', async () => ({ ok: true, status: purpose.status(), state: purpose.state() }))
-    api.route('/purpose/preview', async () => ({ ok: true, preview: purpose.preview() }))
+    }, { sideEffect: true })
+    api.route('/purpose/status', async () => ({ ok: true, status: purpose.status(), state: purpose.state() }), { sideEffect: false })
+    api.route('/purpose/preview', async () => ({ ok: true, preview: purpose.preview() }), { sideEffect: false })
     // 驱动向量 → 提示层：把「最近比较想要什么」轻描淡写地写进每一轮的上下文（引擎关着时返回空）
     api.rule(() => purpose.drivesRule())
     return purpose

@@ -215,7 +215,7 @@ export default {
       const max = Number(api.config().stickers.maxLibrary) || 300
       const protectedCount = items.filter((i) => PROTECTED_FROM.has(String(i.from || ''))).length
       return { ok: true, items, max, protectedCount, over: Math.max(0, items.length - max) }
-    })
+    }, { sideEffect: false })
     api.route('/sticker/image', async (req, res) => {
       const q = http.query(req)
       if (q.thumb) {
@@ -227,30 +227,30 @@ export default {
       if (!it || !existsSync(stickerPath(it))) return http.send(res, 404, '')
       const ext = it.file.split('.').pop()
       http.send(res, 200, readFileSync(stickerPath(it)), ext === 'png' ? 'image/png' : ext === 'gif' ? 'image/gif' : ext === 'webp' ? 'image/webp' : 'image/jpeg')
-    })
+    }, { sideEffect: false })
     api.route('/sticker/rename', async (req) => {
       const b = await http.body(req)
       return store.rename(b.md5, b.name, Array.isArray(b.tags) ? b.tags : undefined)
-    })
+    }, { sideEffect: true })
     api.route('/sticker/delete', async (req) => {
       const b = await http.body(req)
       return store.remove(b.md5, { fromQQ: b.fromQQ !== false })
-    })
+    }, { sideEffect: true })
     api.route('/sticker/delete-batch', async (req) => {
       const b = await http.body(req)
       return store.removeMany(b.md5s, { fromQQ: b.fromQQ !== false })
-    })
-    api.route('/sticker/import-qq', async () => store.importFromQQ())
+    }, { sideEffect: true })
+    api.route('/sticker/import-qq', async () => store.importFromQQ(), { sideEffect: true })
     api.route('/sticker/pack/export', async (req, res) => {
       const buf = await store.exportPack()
       if (typeof res.setHeader === 'function') res.setHeader('content-disposition', 'attachment; filename="qq-hub-stickers.zip"')
       http.send(res, 200, buf, 'application/zip')
-    })
+    }, { sideEffect: false })
     api.route('/sticker/pack/import', async (req) => {
       // 原始 ZIP 请求体，不走 JSON（64MB 上限由 readRaw 兜住）
       const buf = await http.raw(req, 64 * 1024 * 1024)
       return store.importPack(buf)
-    })
+    }, { sideEffect: true })
     api.rule(() => '- 主人让你存某个表情（「存一下」「导入这个表情」）时用 qq_save_sticker；让你把 QQ 收藏里的表情导进来时用 qq_import_qq_stickers。别人让你存，不用理。')
     api.route('/sticker/upload', async (req) => {
       const q = http.query(req)
@@ -265,7 +265,7 @@ export default {
       const buf = Buffer.from(String(b.data || '').replace(/^data:[^,]+,/, ''), 'base64')
       if (!buf.length || buf.length > 5 * 1024 * 1024) return { ok: false, message: '图片太大或是空的' }
       return store.addFromBuffer(buf, { name: b.name || '', tags: b.tags || [], from: 'panel' })
-    })
+    }, { sideEffect: true })
 
     return store
   },

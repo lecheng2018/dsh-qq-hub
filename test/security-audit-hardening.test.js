@@ -93,7 +93,10 @@ test('S4：guard.check 支持路由侧登记副作用与模块路由标记', () 
   const guard = src('src/host/panel/guard.js')
   assert.match(guard, /function check\(req, \{ registeredSideEffect, isModuleRoute = false \} = \{\}\)/, 'check 接收路由侧元数据')
   assert.match(guard, /isModuleRoute \|\| path\.startsWith\('\/ext\/'\) \|\| registeredSideEffect === true/, '模块路由/副作用路由查 cross-site')
-  assert.match(guard, /const isSideEffect = registeredSideEffect === true \|\|/, '非提交方法按副作用路由拦')
+  // 审计 S-3：面板精确路由翻转为只读白名单（未声明默认副作用）；模块路由过渡期按旧清单兜底
+  assert.match(guard, /if \(registeredSideEffect === false\) isSideEffect = false/, '显式只读声明优先')
+  assert.match(guard, /isSideEffect = !READ_ONLY_PATHS\.has\(path\)/, '面板路由默认副作用、白名单放行')
+  assert.match(guard, /isSideEffect = MODULE_LEGACY_SIDE_EFFECTS\.has\(path\)/, '模块未声明走旧清单兜底')
   assert.match(guard, /'\/bili\/run'/, '商店分发但无前缀的写接口进副作用表')
   assert.match(guard, /'\/douyin\/login'/, 'douyin 登录接口进副作用表')
   assert.match(guard, /'\/qzone\/social\/run'/, 'qzone 写接口进副作用表')
@@ -108,7 +111,7 @@ test('S4：模块 route() 可声明 sideEffect，并透传给 host 前缀路由'
   const http = src('src/host/http.js')
   // S4 二次审计（B2/T2.2）：旧实现把标记挂到新建的匿名箭头函数上，guard 永远读到 undefined；
   // 现在改为在 route() 里组 meta 并直接透传，读写行为由 test/panel-side-effect-b2.test.js 真跑覆盖。
-  assert.match(http, /const meta = \{ registeredSideEffect: opts\.sideEffect, isModuleRoute: false \}/, '精确路由把标记收进 meta')
+  assert.match(http, /const meta = \{ registeredSideEffect: declared, isModuleRoute: false \}/, '精确路由把显式声明（含 method:GET 归一）收进 meta')
   assert.match(http, /const g = guard\.check\(req, meta\)/, 'meta 直接透传给 guard')
   const host = src('src/host.js')
   assert.match(host, /isModuleRoute: true, registeredSideEffect: mods\.routeSideEffect/, '前缀路由透传')
@@ -236,6 +239,10 @@ test('S9：GitHub 兜底源固定版本并带 sha256，不再 latest/download', 
 
 test('S4：副作用表不得收录面板用 GET 调用的只读路由（否则面板被打断）', () => {
   const guard = src('src/host/panel/guard.js')
+  // 审计 S-3：副作用判定拆成「READ_ONLY_PATHS 白名单 + MODULE_LEGACY_SIDE_EFFECTS 兜底」，
+  // 这条锁只针对兜底清单（READ_ONLY 里出现这些路径是正确行为）。
+  const legacy = (guard.match(/MODULE_LEGACY_SIDE_EFFECTS = new Set\(\[[\s\S]*?\]\)/) || [''])[0]
+  assert.ok(legacy.length > 100, '应能定位到模块过渡兜底清单')
   const panelGet = [
     '/bili/account', '/bili/shots', '/bili/state',
     '/douyin/account', '/douyin/login/status', '/douyin/state',
@@ -243,7 +250,8 @@ test('S4：副作用表不得收录面板用 GET 调用的只读路由（否则�
     '/multi-parser/status', '/qzone/social/state',
   ]
   for (const route of panelGet) {
-    assert.doesNotMatch(guard, new RegExp(`'${route.replace(/\//g, '\\/')}'`), `${route} 是面板 GET 只读路由，不能进副作用表`)
+    assert.doesNotMatch(legacy, new RegExp(`'${route.replace(/\//g, '\\/')}'`), `${route} 是面板 GET 只读路由，不能进副作用表`)
+    assert.match(guard.match(/READ_ONLY_PATHS = new Set\(\[[\s\S]*?\]\)/)[0], new RegExp(`'${route.replace(/\//g, '\\/')}'`), `${route} 应在只读白名单里`)
   }
 })
 

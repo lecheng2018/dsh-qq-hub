@@ -75,7 +75,7 @@ export default {
       }
       await speakUp.fire('手动')
       return { ok: true, message: '叫她去找你了' }
-    })
+    }, { sideEffect: true })
     return speakUp
   },
 }

@@ -50,7 +50,7 @@ export default {
     api.route('/diary/privacy', async () => {
       try { return { ok: true, ...resolveAudience(api.config()) } }
       catch (error) { return { ok: false, message: error.message } }
-    })
+    }, { sideEffect: true })
     api.route('/diary/friends', async () => {
       const result = await onebot.call('get_friend_list', {}, { timeoutMs: 20000 })
       const friends = Array.isArray(result) ? result : Array.isArray(result?.friends) ? result.friends : []
@@ -60,17 +60,17 @@ export default {
           .map((f) => ({ qq: String(f.user_id || f.uin || ''), name: String(f.remark || f.nickname || f.user_name || '') }))
           .filter((f) => /^[1-9]\d{4,11}$/.test(f.qq)),
       }
-    })
+    }, { sideEffect: false })
 
-    api.route('/diary/run', async (req) => qzone.writeDiary({ visibility: (await http.body(req)).visibility }))
+    api.route('/diary/run', async (req) => qzone.writeDiary({ visibility: (await http.body(req)).visibility }), { sideEffect: true })
     api.route('/diary/history', async () => {
       const sync = await qzone.syncHistory()
       return { ok: true, items: qzone.history(), next: qzone.nextTime(), warning: sync.warning || '' }
-    })
+    }, { sideEffect: false })
     api.route('/qzone/delete', async (req) => {
       await qzone.remove((await http.body(req)).tid)
       return { ok: true, message: '删掉了' }
-    })
+    }, { sideEffect: true })
     return qzone
   },
 }

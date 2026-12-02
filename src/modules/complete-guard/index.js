@@ -78,7 +78,7 @@ export default {
       : '')
 
     // 面板 / 别的模块可以直接问
-    api.route('/complete-guard/last', (req) => ({ ok: true, items: Object.fromEntries(lastResult) }))
+    api.route('/complete-guard/last', (req) => ({ ok: true, items: Object.fromEntries(lastResult) }), { sideEffect: false })
 
     return {
       looksLikeUnfinished,

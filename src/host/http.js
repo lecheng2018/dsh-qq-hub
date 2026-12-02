@@ -130,7 +130,12 @@ export function createHttpKit({ ctx, prefix, getConfig = () => ({}), isAuthorize
     return fn()
   })
   const route = (path, handler, opts = {}) => {
-    const meta = { registeredSideEffect: opts.sideEffect, isModuleRoute: false }
+    // 审计 S-3（2026-12-02）：路由可显式声明 method / sideEffect；
+    // method:'GET' 等价于「只读」声明（sideEffect:false）。
+    const declared = opts.sideEffect !== undefined
+      ? opts.sideEffect
+      : (String(opts.method || '').toUpperCase() === 'GET' ? false : undefined)
+    const meta = { registeredSideEffect: declared, isModuleRoute: false }
     return ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: prefix + path, handler: (req, res) => guardedAnswer(res, req, () => handler(req, res), meta) }), `qq-hub: 路由 ${path}`)
   }
   return { send, readBody, readRaw, query, answer, route, guard }
