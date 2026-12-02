@@ -13,7 +13,12 @@ export function registerConfigRoutes({
   snowluma, onebot, gatewayState, hub, getMods,
   overview, log, safe, watchdog,
 }) {
-  route('/state', async () => overview())
+  // 审计 C-1（2026-12-02）：独立并发版本号 saveRev（严禁复用迁移字段 configVersion）。
+  // 面板快捷卡片散点多处直接 post('/save')，A 手保存会拿旧 draft 把 B 刚存的模块
+  // 开关静默覆写回去。/save 带 rev 且对不上 → 409 stale（不落盘），前端刷新重试；
+  // 不带 rev 的旧调用方维持放行（过渡兼容），保存成功后一律回新 saveRev。
+  let saveRev = 1
+  route('/state', async () => ({ ...(await overview()), saveRev }))
 
   // 工作区维护：宿主自带的删除入口在界面上，脚本化处理时没有门路，这里补两个只读/清理接口。
   // 背景：1.3.33 曾按聊天建子工作区（每个群一个「QQ Hub」），1.3.41 已改回共用主工作区，
@@ -68,6 +73,11 @@ export function registerConfigRoutes({
 
   route('/save', async (req) => {
     const body = await readBody(req)
+    const clientRev = Number(body && body.rev)
+    if (body && typeof body === 'object') delete body.rev
+    if (Number.isFinite(clientRev) && clientRev !== saveRev) {
+      return { ok: false, code: 'stale', statusCode: 409, saveRev, message: '配置刚在别处保存过（页面里还是旧版本），刷新并重新确认改动后再保存' }
+    }
     const before = getConfig()
     // 控制台密码不能只改配置（SnowLuma 那边还是旧的）：拿出来单独去 SnowLuma 改
     const newPw = typeof body?.snowluma?.webuiPassword === 'string' ? body.snowluma.webuiPassword : ''
@@ -108,8 +118,9 @@ export function registerConfigRoutes({
     if (before.enabled && !cfg.enabled) onebot.stop()
     log.info(`设置已保存｜总开关 ${cfg.enabled ? '开' : '关'}｜试运行 ${cfg.dryRun ? '开' : '关'}`)
     await getMods().sync().catch(() => {})
-    if (pw && !pw.ok) return { ...(await overview()), ok: false, message: '其他设置保存了，但控制台密码没改：' + pw.message }
-    return { ...(await overview()), message: '保存好了' + (pw ? '，' + pw.message : '') }
+    saveRev += 1 // 真正落盘了才消耗版本号（部分成功也算）；stale 在上面就已返回
+    if (pw && !pw.ok) return { ...(await overview()), ok: false, saveRev, message: '其他设置保存了，但控制台密码没改：' + pw.message }
+    return { ...(await overview()), saveRev, message: '保存好了' + (pw ? '，' + pw.message : '') }
   })
 
   route('/sessions/reset', async () => {

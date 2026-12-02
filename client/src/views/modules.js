@@ -5,6 +5,21 @@ import { API } from '../core/api-base.js'
 import { clone, setPath, getPath, timeAgo, copy, cx } from '../core/utils.js'
 import { get, post } from '../core/http.js'
 
+/**
+ * 审计 C-1（2026-12-02）：本视图所有直连 /save 一律带并发版本号（st.saveRev）。
+ * 409 stale = 配置刚在别处保存过：刷新拿最新基线并提示重试，绝不静默覆写。
+ * 被拒时返回 null，调用方要判空后再动自己的状态。
+ */
+async function saveCfg (st, body, toast, reload) {
+  const r = await post('/save', { ...body, rev: st && st.saveRev })
+  if (r && (r.code === 'stale' || r.status === 409)) {
+    toast('配置刚在别处保存过，已刷新到最新，请重新点一下', 'err')
+    await reload()
+    return null
+  }
+  return r
+}
+
 function LocalApi({ draft, setDraft, toast }) {
   const f = useField(draft, setDraft)
   const [st, setSt] = useState(null)
@@ -69,12 +84,13 @@ const MOD_STATE = (m) => {
 /** 一个模块一行：开关、状态、报错，能复制来改 / 用回内置的 / 重新加载。
  *  compact：扩展页内置分组用——默认只露名称/状态/开关，描述截断，工具与操作收进「详情」；
  *  报错始终可见（不因收起而藏掉）。 */
-function ModuleRow({ m, draft, setModules, toast, reload, compact = false }) {
+function ModuleRow({ m, st, draft, setModules, toast, reload, compact = false }) {
   const s = MOD_STATE(m)
   const [open, setOpen] = useState(false)
   const [detail, setDetail] = useState(!compact)
   const setMod = async (patch) => {
-    const r = await post('/save', { modules: { [m.id]: { ...((draft.modules || {})[m.id] || {}), ...patch } } })
+    const r = await saveCfg(st, { modules: { [m.id]: { ...((draft.modules || {})[m.id] || {}), ...patch } } }, toast, reload)
+    if (!r) return // 409 stale：saveCfg 已提示 + 刷新
     if (r.ok === false) return toast(r.message, 'err')
     toast(patch.enabled === false ? `「${m.name}」关掉了` : patch.enabled ? `「${m.name}」打开了` : '好了', 'ok')
     setModules(r.modules)
@@ -216,7 +232,8 @@ function Market({ st, toast, reload }) {
   }, [busy])
   const enabled = st.config?.modules?.market?.enabled === true
   const toggle = async (v) => {
-    const r = await post('/save', { modules: { market: { enabled: v } } })
+    const r = await saveCfg(st, { modules: { market: { enabled: v } } }, toast, reload)
+    if (!r) return r // 409 stale：已提示 + 刷新
     toast(v ? '模块市场开了' : '模块市场关了', 'ok')
     reload()
     load()
@@ -224,7 +241,8 @@ function Market({ st, toast, reload }) {
   }
   const saveProxy = async () => {
     const wanted = httpProxy.trim()
-    const r = await post('/save', { modules: { market: { httpProxy: wanted } } })
+    const r = await saveCfg(st, { modules: { market: { httpProxy: wanted } } }, toast, reload)
+    if (!r) return
     const saved = r.config?.modules?.market?.httpProxy || ''
     setHttpProxy(saved)
     toast(wanted && !saved ? '代理地址不合法，已清空' : '市场代理已保存', wanted && !saved ? 'err' : 'ok')
@@ -234,7 +252,8 @@ function Market({ st, toast, reload }) {
   }
   const saveSources = async () => {
     const wanted = indexText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
-    const r = await post('/save', { modules: { market: { indexUrls: wanted } } })
+    const r = await saveCfg(st, { modules: { market: { indexUrls: wanted } } }, toast, reload)
+    if (!r) return
     const saved = r.config?.modules?.market?.indexUrls || []
     setIndexText(saved.join('\n'))
     const filtered = wanted.length !== saved.length
@@ -408,7 +427,7 @@ function Modules({ st, draft, toast, reload }) {
     setOpenGroups(next)
     try { localStorage.setItem(GROUP_OPEN_KEY, JSON.stringify(next)) } catch {}
   }
-  const props = { draft, setModules, toast, reload: () => { reload(); load() } }
+  const props = { st, draft, setModules, toast, reload: () => { reload(); load() } }
   const create = async () => {
     const r = await post('/modules/create', { id: newId.trim(), name: newName.trim() })
     if (!r.ok) return toast(r.message, 'err')
@@ -440,7 +459,7 @@ function Modules({ st, draft, toast, reload }) {
           <Btn small kind="ghost" onClick={async () => { const r = await post('/modules/reload', {}); setModules(r.list); toast(r.message) }}>重新检查</Btn>
         </div>
         <Row label="安全模式" hint="打开后你写的模块一个都不加载，内置的全部恢复。出了问题先开它，看是不是你的模块引起的。">
-          <Switch on={st.config.safeMode} onChange={async (v) => { const r = await post('/save', { safeMode: v }); toast(v ? '安全模式开了：只跑内置模块' : '安全模式关了', 'ok'); setModules(r.modules); reload() }} />
+          <Switch on={st.config.safeMode} onChange={async (v) => { const r = await saveCfg(st, { safeMode: v }, toast, reload); if (!r) return; toast(v ? '安全模式开了：只跑内置模块' : '安全模式关了', 'ok'); setModules(r.modules); reload() }} />
         </Row>
         {st.config.safeMode ? <div className="ab-note warn">安全模式开着：你写的模块现在都没加载。</div> : null}
       </Card>
@@ -503,7 +522,7 @@ class PanelBoundary extends React.Component {
 
 // draft / setDraft：模块 panel 想直接改整份配置草稿时用（比如订阅类模块的源列表）。
 // 只加 props 不改行为：原来只用 settings/draftSettings 的模块完全不受影响。
-function ExtPanel({ m, settings, draftSettings, setSettings, toast, reload, draft, setDraft }) {
+function ExtPanel({ m, st, settings, draftSettings, setSettings, toast, reload, draft, setDraft }) {
   const [Comp, setComp] = useState(null)
   const [err, setErr] = useState('')
   useEffect(() => {
@@ -530,7 +549,7 @@ function ExtPanel({ m, settings, draftSettings, setSettings, toast, reload, draf
   }, [m.id, m.startedAt])
   if (err) return <div className="ab-note err">面板加载失败：{err}</div>
   if (!Comp) return <Empty icon="⏳" text="加载中…" />
-  const save = async (patch) => { const r = await post('/save', { ext: { [m.id]: patch } }); toast(r.ok === false ? r.message : '保存好了', r.ok === false ? 'err' : 'ok'); reload() }
+  const save = async (patch) => { const r = await saveCfg(st, { ext: { [m.id]: patch } }, toast, reload); if (!r) return; toast(r.ok === false ? r.message : '保存好了', r.ok === false ? 'err' : 'ok'); reload() }
   return <PanelBoundary><Comp settings={settings} draftSettings={draftSettings} setSettings={setSettings} save={save} toast={toast} reload={reload} draft={draft} setDraft={setDraft} /></PanelBoundary>
 }
 
@@ -564,7 +583,7 @@ function ExtPage({ st, draft, setDraft, toast, reload, mod, embedded }) {
           {(m.errors || []).length ? <div className="ab-note err" style={{ marginTop: 8 }}>最近的报错：{m.errors[0].message}</div> : null}
         </Card>
       ) : null}
-      {m.panel ? <ExtPanel m={m} settings={settings} draftSettings={draftSettings} setSettings={setSettings} toast={toast} reload={reload} draft={draft} setDraft={setDraft} /> : null}
+      {m.panel ? <ExtPanel m={m} st={st} settings={settings} draftSettings={draftSettings} setSettings={setSettings} toast={toast} reload={reload} draft={draft} setDraft={setDraft} /> : null}
     </div>
   )
 }

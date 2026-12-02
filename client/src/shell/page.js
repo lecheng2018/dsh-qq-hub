@@ -115,7 +115,14 @@ function QQHubPage() {
   const save = async (override) => {
     const body = override || draft
     revRef.current += 1 // 让还在路上的轮询回包作废，别拿旧配置覆盖这次保存
-    const r = await post('/save', body)
+    // 审计 C-1：带上 /state 给的并发版本号；服务端对不上回 409 stale，
+    // 刷新拿最新基线后让用户重新确认，不再静默覆写别处刚保存的改动。
+    const r = await post('/save', { ...body, rev: st && st.saveRev })
+    if (r && (r.code === 'stale' || r.status === 409)) {
+      toast('配置刚在别处保存过，已刷新到最新，请重新点保存', 'err')
+      await reload()
+      return false
+    }
     if (r.ok === false) { toast(r.message || '保存失败', 'err'); return false }
     dirtyRef.current = false
     stJsonRef.current = JSON.stringify(r)
