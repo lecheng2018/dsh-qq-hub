@@ -174,6 +174,8 @@ test('T2.2：distill 扩展 10 条写/LLM 路由 sideEffect: true，只读路由
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
+const REPO_ROOT = fileURLToPath(new URL('../', import.meta.url))
+
 function scanRouteCalls (dir) {
   const out = []
   const walk = (d) => {
@@ -209,7 +211,9 @@ test('S-3 全仓扫描：api.route 声明率 100%（仅 group-admin 并行线豁
   assert.ok(all.length >= 80, `应扫到全部模块路由注册，实际 ${all.length}`)
   const undeclared = all
     .filter(({ call }) => !/sideEffect\s*:|method\s*:/.test(call))
-    .map(({ file, call }) => `${file.replace(/^.*?dsh-qq-hub[\\/]/, '')} ${(call.match(/api\.route\(\s*'([^']+)'/) || [])[1] || '?'}`)
+    // 相对化锚定仓库根（import.meta.url 上跳两级）：CI workspace 路径形如
+    // runner/_work/<repo>/<repo>，按目录名正则裁剪会裁错层导致断言字符串对不上
+    .map(({ file, call }) => `${file.slice(REPO_ROOT.length)} ${(call.match(/api\.route\(\s*'([^']+)'/) || [])[1] || '?'}`)
   assert.deepEqual(undeclared, ['src/modules/group-admin/index.js /groups/roles'], '除并行线豁免外不得有未声明路由')
 })
 
