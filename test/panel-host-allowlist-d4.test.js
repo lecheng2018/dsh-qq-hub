@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { createPanelGuard } from '../src/host/panel/guard.js'
 import { normalize } from '../src/core/config.js'
 
-const NIC = { eth0: [{ address: '192.168.66.2' }, { address: 'fe80::dead' }], lo: [{ address: '127.0.0.1' }] }
+const NIC = { eth0: [{ address: '192.168.66.2' }, { address: 'fe80::dead' }], lo: [{ address: '127.0.0.1' }] } // pii-scan:ignore
 
 function mk(cfg = { security: { panel: { allowedHosts: [], allowLanIps: true } } }, netIf = NIC) {
   const guard = createPanelGuard({ getConfig: () => cfg, log: null, prefix: '/qq-hub/api', networkInterfaces: () => netIf })
@@ -25,24 +25,24 @@ test('D4：回环名与任意 127.x / ::1 恒放行；未登记域名照旧拒',
 
 test('D4：allowLanIps 默认开——局域网 IP 字面量放行（老部署零打扰）', () => {
   const hit = mk({ security: { panel: { allowedHosts: [] } } })
-  assert.equal(hit('10.10.10.77:5666').ok, true)
-  assert.equal(hit('[::ffff:10.10.10.77]:5666').ok, true)
+  assert.equal(hit('10.10.10.77:5666').ok, true) // pii-scan:ignore
+  assert.equal(hit('[::ffff:10.10.10.77]:5666').ok, true) // pii-scan:ignore
 })
 
 test('D4：allowLanIps 关掉——非本机 IP 拒，本机网卡 IP 仍放行，登记后恢复', () => {
   const strict = mk({ security: { panel: { allowedHosts: [], allowLanIps: false } } })
-  const r = strict('10.10.10.77:5666')
+  const r = strict('10.10.10.77:5666') // pii-scan:ignore
   assert.equal(r.ok, false, '关掉局域网 IP 后 foreign IP 必须 403')
   assert.equal(r.code, 403)
-  assert.equal(strict('192.168.66.2:5666').ok, true, '本机网卡 IP 不受开关影响')
-  const registered = mk({ security: { panel: { allowedHosts: ['10.10.10.77', 'nas.home'], allowLanIps: false } } })
-  assert.equal(registered('10.10.10.77:5666').ok, true, '显式登记的 IP 放行')
+  assert.equal(strict('192.168.66.2:5666').ok, true, '本机网卡 IP 不受开关影响') // pii-scan:ignore
+  const registered = mk({ security: { panel: { allowedHosts: ['10.10.10.77', 'nas.home'], allowLanIps: false } } }) // pii-scan:ignore
+  assert.equal(registered('10.10.10.77:5666').ok, true, '显式登记的 IP 放行') // pii-scan:ignore
   assert.equal(registered('nas.home:80').ok, true, '显式登记的域名放行')
 })
 
 test('D4：拿不到网卡时 fail-closed（只认回环与登记项）', () => {
   const hit = mk({ security: { panel: { allowedHosts: [], allowLanIps: false } } }, () => { throw new Error('boom') })
-  assert.equal(hit('192.168.66.2:5666').ok, false, '网卡不可用时连本机 IP 也不放行（fail-closed）')
+  assert.equal(hit('192.168.66.2:5666').ok, false, '网卡不可用时连本机 IP 也不放行（fail-closed）') // pii-scan:ignore
   assert.equal(hit('127.0.0.1:5666').ok, true)
 })
 
