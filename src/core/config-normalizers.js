@@ -265,6 +265,8 @@ function normalizeGroup(c) {
   g.ownerNeutralInGroup = bool(g.ownerNeutralInGroup, true)
   // M1：静态回答契约（默认开）
   g.answerContract = bool(g.answerContract, true)
+  // M2：触发长回答保护的净正文阈值（先过 sanitizeOutbound 再量）
+  g.longAnswerMinChars = Math.round(num(g.longAnswerMinChars, 200, 80, 1000))
 }
 
 function normalizeMergeAndReply(c) {
@@ -280,6 +282,10 @@ function normalizeMergeAndReply(c) {
   c.reply.privateMaxChars = num(c.reply.privateMaxChars, 120, 20, 2000)
   c.reply.maxBubbles = Math.round(num(c.reply.maxBubbles, 6, 1, 12))
   c.reply.keepReports = bool(c.reply.keepReports, true)
+  // M2：群长回答投递保护（默认开）。qaGroupMaxBubbles 只是软目标，投递层仍与 maxBubbles 取最小。
+  c.reply.qaGroupProtection = bool(c.reply.qaGroupProtection, true)
+  c.reply.qaGroupMaxChars = num(c.reply.qaGroupMaxChars, 160, 40, 500)
+  c.reply.qaGroupMaxBubbles = Math.round(num(c.reply.qaGroupMaxBubbles, 4, 1, 12))
 }
 
 function normalizeVoice(c) {

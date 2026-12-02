@@ -37,6 +37,14 @@ function Group({ draft, setDraft }) {
         <Row label="私聊一条最长" hint="私聊可以整段说，设大一点更像正常聊天">{f.num('reply.privateMaxChars', { min: 20, max: 2000, fallback: 120 })}<span className="ab-muted">字</span></Row>
         <Row label="一轮最多几条" hint="超过就均匀合并，不会把剩下的全塞进最后一条">{f.num('reply.maxBubbles', { min: 1, max: 12, fallback: 6 })}<span className="ab-muted">条</span></Row>
         <Row label="清单和汇报整段发" hint="开：带小标题、编号列表、代码块的内容整段发出，拆开会散。关：照样按上面的上限拆">{f.sw('reply.keepReports')}</Row>
+        <Row label="群里长回答保护" hint="有人认真问她怎么做 / 为什么时，回答允许比平时长：按步骤换行发出，不会被空格糊成一坨。关掉立刻回到旧行为。">{f.sw('reply.qaGroupProtection')}</Row>
+        {draft.reply && draft.reply.qaGroupProtection !== false ? (
+          <Fragment>
+            <Row label="长回答单条最长" hint="问答类长回答的软上限，正常闲聊仍按上面「群里一条最长」走">{f.num('reply.qaGroupMaxChars', { min: 40, max: 500, fallback: 160 })}<span className="ab-muted">字</span></Row>
+            <Row label="长回答最多几条" hint="不会超过上面「一轮最多几条」这个硬顶">{f.num('reply.qaGroupMaxBubbles', { min: 1, max: 12, fallback: 4 })}<span className="ab-muted">条</span></Row>
+            <Row label="算「长回答」的门槛" hint="去掉内心戏之后正文超过这么多字才启动保护">{f.num('group.longAnswerMinChars', { min: 80, max: 1000, fallback: 200 })}<span className="ab-muted">字</span></Row>
+          </Fragment>
+        ) : null}
       </Card>
 
       <Card
