@@ -239,13 +239,23 @@ export async function fileSegmentBytes(seg, onebot, o = {}) {
   const declared = Number(d.file_size ?? d.fileSize ?? 0)
   if (declared > maxBytes) throw new Error(`文件太大了（${Math.round(declared / 1024 / 1024)}MB > ${Math.round(maxBytes / 1024 / 1024)}MB）`)
 
-  // 少数实现会直接给 url / base64，能用就直接用
+  // 少数实现会直接给 url / base64，能用就直接用。
+  // 审计 S-7（2026-12-02）：旧代码在 for 里直接 return——第一候选抛错整段失败；
+  // 改为逐个尝试，url 失败回退 base64，再回退 file_id 换址（原始错误全失败时兜底抛）。
+  let candidateError = null
   for (const src of [d.url, d.base64].filter((x) => typeof x === 'string' && x.trim())) {
-    return await fetchImage(src, { ...o, maxBytes })
+    try {
+      return await fetchImage(src, { ...o, maxBytes })
+    } catch (error) {
+      candidateError = error
+    }
   }
 
   const fileId = String(d.file_id || d.fileId || d.id || '').trim()
-  if (!fileId) throw new Error('这个文件段没有 file_id，拿不到下载地址')
+  if (!fileId) {
+    if (candidateError) throw candidateError
+    throw new Error('这个文件段没有 file_id，拿不到下载地址')
+  }
 
   const chat = o.chat || {}
   const isGroup = (chat.kind || d._kind || '') === 'group' || Boolean(chat.groupId)
@@ -288,9 +298,14 @@ export async function fetchImage(src, o = {}) {
     let currentUrl = s
     let redirects = 0
     let r = null
+    // 审计 S-7：重定向链要有总预算——每跳 20s × 5 跳最坏 100s 会拖死投递链；
+    // 总预算（默认取单跳上限的 3 倍）与单跳超时取「先到先掐」。
+    const hopMs = o.timeoutMs ?? 20000
+    const budget = AbortSignal.timeout(o.totalTimeoutMs ?? Math.max(hopMs * 3, 60_000))
     for (;;) {
       await assertPublicUrl(currentUrl)
-      r = await fetch(currentUrl, { signal: AbortSignal.timeout(o.timeoutMs ?? 20000), redirect: 'manual', dispatcher })
+      if (budget.aborted) throw new Error('取图总时长超限')
+      r = await fetch(currentUrl, { signal: AbortSignal.any([budget, AbortSignal.timeout(hopMs)]), redirect: 'manual', dispatcher })
       if (!(r.status >= 300 && r.status < 400 && r.headers.get('location'))) break
       // 丢弃的这一跳响应体必须 cancel，否则底层连接挂在池里不回收
       try { await r.body?.cancel?.() } catch { /* 丢弃的这一跳：cancel 失败不影响后续 */ }
@@ -316,7 +331,9 @@ export async function fetchImage(src, o = {}) {
       if (done) break
       total += value.length
       if (total > maxBytes) {
-        try { reader.cancel() } catch (e) {}
+        // 审计 S-7：cancel 必须 await——不等待时拒绝的 cancel promise 会逃逸成
+        // 未处理 rejection，且连接回收与抛错赛跑（池里的连接短时无法复用）。
+        try { await reader.cancel() } catch { /* 中止失败不影响抛错 */ }
         throw new Error('太大了')
       }
       chunks.push(Buffer.from(value))
