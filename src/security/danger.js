@@ -552,12 +552,6 @@ function inspectWords (input, depth) {
     const script = evalArgsText(args)
     return script ? inspectShell(script, depth + 1) : null
   }
-  // xargs fail-closed（审计 S-1）：目标由上一步输出/占位符供给，静态看不到参数边界。
-  // 队头是 xargs 且被拼的命令带递归删除形态 → 按危险处理；不带 -r/-R 的常规清理放行。
-  if (String(input[0] || '').split('/').pop() === 'xargs' && name === 'rm'
-    && args.some((arg) => arg === '--recursive' || (/^-[^-]/.test(String(arg)) && /[rR]/.test(String(arg))))) {
-    return { label: 'xargs 拼接递归删除' }
-  }
   const normalized = [name, ...args].join(' ')
   for (const rule of DANGER_RULES) {
     const match = rule.re.exec(normalized)
@@ -565,6 +559,13 @@ function inspectWords (input, depth) {
   }
   if (name === 'rm' && args.some((arg) => arg === '--recursive' || (/^-[^-]+$/.test(arg) && /[rR]/.test(arg))) && args.some(systemTarget)) {
     return { label: '递归删除根目录/盘符' }
+  }
+  // xargs fail-closed（审计 S-1）：目标由上一步输出/占位符供给时静态看不到参数边界，
+  // 规则与 systemTarget 都漏——被拼命令带递归删除形态就兜底拦（S5 契约：目标可见时
+  // 上面已按「递归删除根目录」拦下，这里只兜看不见目标的情况）；不带 -r/-R 的常规清理放行。
+  if (String(input[0] || '').split('/').pop() === 'xargs' && name === 'rm'
+    && args.some((arg) => arg === '--recursive' || (/^-[^-]/.test(String(arg)) && /[rR]/.test(String(arg))))) {
+    return { label: 'xargs 拼接递归删除' }
   }
   // git -c 可执行配置载荷（审计 S-1）：core.pager / credential.helper（!cmd 走 shell）
   // / *.process 这类键的值会被 git 真正执行，必须拆开继续判定；普通配置键不碰。
@@ -885,6 +886,7 @@ export function createDangerGuard ({ getConfig, deliver, chatOfSession, isQqSess
       `⚠️ 危险命令确认（${danger.label}）`,
       clip(command, 260),
       `回复「确认」执行，回复「取消」拦下；${seconds} 秒内没回也会拦下。`,
+      '（这道闸是静态检查、不是沙箱：确认前请自己再看一眼命令。）',
     ].join('\n')
     let ok = false
     try {
