@@ -46,7 +46,7 @@ export function createMemoryLearning({
   dsh, getConfig, hub, chatLog = hub, log, personaText,
   isActive, createGenerationSignal, generationOf,
   load, save, mutate, health, relatedTo,
-  add, addMany, revise, supersede, invalidate, invalidateMany, scopeFromChatId, listFor,
+  add, addMany, revise, supersede, invalidate, invalidateMany, mergeEnrich, scopeFromChatId, listFor,
   profileOf, setDerivedProfile, profileKeyOf,
   insightsOf, setDerivedInsights, styleOf, setDerivedStyle, personKey,
   reflectImpl, styleImpl,
@@ -386,6 +386,26 @@ export function createMemoryLearning({
         }
       }
 
+      // 审计 M-6（2026-12-02）：合并后的代表条增补（evidence 合并串、tags 并集、
+      // importance 取最大、mergedFrom/mergedCount 统计）落盘——此前只立被并方墓碑，
+      // 增补只活在返回值里，档案下次读回来还是旧样子。
+      let enriched = 0
+      if (typeof mergeEnrich === 'function') {
+        for (const mg of Array.isArray(out.merges) ? out.merges : []) {
+          const repFact = (out.facts || []).find((f) => String(f.id) === String(mg.representative))
+          if (!repFact) continue
+          try {
+            if (mergeEnrich(String(mg.representative), {
+              evidence: String(repFact.evidence || ''),
+              tags: Array.isArray(repFact.tags) ? repFact.tags : [],
+              importance: repFact.importance,
+              mergedFrom: Array.isArray(repFact.mergedFrom) && repFact.mergedFrom.length ? repFact.mergedFrom : mg.merged,
+              mergedCount: repFact.mergedCount,
+            })) enriched += 1
+          } catch (error) { log?.warn?.('梦境合并增补落盘失败：', error?.message || error) }
+        }
+      }
+
       // 归纳出的经验条目写进派生洞察，使经验真正落地生效
       if (Array.isArray(out.experiences) && out.experiences.length && typeof setDerivedInsights === 'function') {
         const byPerson = new Map()
@@ -410,8 +430,8 @@ export function createMemoryLearning({
           }
         }
       }
-      log?.info?.(`梦境巩固：输入 ${facts.length} 条，合并 ${out.merges?.length || 0}，证伪 ${out.conflicts?.length || 0}，经验 ${out.experiences?.length || 0}，墓碑落地 ${applied}`)
-      return { ...out, applied }
+      log?.info?.(`梦境巩固：输入 ${facts.length} 条，合并 ${out.merges?.length || 0}（代表条增补落盘 ${enriched}），证伪 ${out.conflicts?.length || 0}，经验 ${out.experiences?.length || 0}，墓碑落地 ${applied}`)
+      return { ...out, applied, enriched }
     } catch (error) {
       log?.warn?.('梦境巩固失败（不影响每日提炼）：', error?.message || error)
       return { ok: false, message: String(error?.message || error) }

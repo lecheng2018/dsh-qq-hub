@@ -87,7 +87,7 @@ export function createMemoryArchive({ dsh, getConfig, hub, chatLog = hub, log, p
     reflectImpl, styleImpl,
     isActive: () => session.isActive(), createGenerationSignal: session.createGenerationSignal, generationOf: session.generationOf,
     load: session.load, save: session.save, mutate: session.mutate, health: () => session.health(), relatedTo: recall.relatedTo,
-    add: crud.add, addMany: crud.addMany, revise: crud.revise, supersede: crud.supersede, invalidate: crud.invalidate, invalidateMany: crud.invalidateMany, listFor: crud.listFor, scopeFromChatId: indexCache.scopeFromChatId,
+    add: crud.add, addMany: crud.addMany, revise: crud.revise, supersede: crud.supersede, invalidate: crud.invalidate, invalidateMany: crud.invalidateMany, mergeEnrich: crud.mergeEnrich, listFor: crud.listFor, scopeFromChatId: indexCache.scopeFromChatId,
     profileOf: derivedFinal.profileOf, setProfile: derivedFinal.setProfile, setDerivedProfile: derivedFinal.setDerivedProfile, profileKeyOf: derivedFinal.profileKeyOf,
     insightsOf: derivedFinal.insightsOf, setInsights: derivedFinal.setInsights, setDerivedInsights: derivedFinal.setDerivedInsights, styleOf: derivedFinal.styleOf, setStyle: derivedFinal.setStyle, setDerivedStyle: derivedFinal.setDerivedStyle, personKey: derivedFinal.personKey,
   })

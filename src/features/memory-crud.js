@@ -434,6 +434,42 @@ export function createMemoryCrud({ getConfig, log, session, indexCache, derived,
     })
   }
 
+  /**
+   * 审计 M-6（2026-12-02）：梦境合并「代表条增补」的落盘口。
+   * dreamConsolidate 的 merges 此前只给被并条目立墓碑，代表条的 mergedFrom/合并
+   * evidence/tags/importance 只活在返回值里——档案还是旧样子（梦里合了、醒来没合）。
+   * 本函数只增补元数据：不改正文、不动 pinned 守卫口径，importance 沿用群 ≤0.6 钳。
+   */
+  function mergeEnrich(id, patch = {}) {
+    if (isClosed()) return false
+    const targetId = String(id || '')
+    if (!targetId) return false
+    return mutate((s, abort) => {
+      const m = s.items.find((x) => String(x.id) === targetId)
+      if (!m) return abort(false)
+      let dirty = false
+      const ev = String(patch.evidence || '').trim()
+      if (ev && ev !== String(m.evidence || '')) { m.evidence = ev.slice(0, 800); dirty = true }
+      if (Array.isArray(patch.tags) && patch.tags.length) {
+        const next = [...new Set([...(m.tags || []), ...patch.tags.map(String)])].slice(0, 5)
+        if (next.join('|') !== (m.tags || []).join('|')) { m.tags = next; dirty = true }
+      }
+      if (patch.importance !== undefined && patch.importance !== null && Number.isFinite(Number(patch.importance))) {
+        const cap = String(m.scope || '').startsWith('group:') ? 0.6 : 1
+        const imp = Math.min(cap, Math.max(Number(m.importance) || 0, Number(patch.importance)))
+        if (imp !== (Number(m.importance) || 0)) { m.importance = imp; dirty = true }
+      }
+      if (Array.isArray(patch.mergedFrom) && patch.mergedFrom.length) {
+        m.mergedFrom = patch.mergedFrom.map(String)
+        m.mergedCount = Number(patch.mergedCount) || patch.mergedFrom.length + 1
+        dirty = true
+      }
+      if (!dirty) return abort(false)
+      s.rev = (s.rev || 0) + 1
+      return true
+    })
+  }
+
   function invalidate(id, byId = '', opts = {}) {
     if (isClosed()) return false
     const force = opts && typeof opts === 'object' ? opts.force === true : false
@@ -649,6 +685,7 @@ export function createMemoryCrud({ getConfig, log, session, indexCache, derived,
     recentEventsFor,
     update,
     revise,
+    mergeEnrich,
     remove,
     restore,
     reassignOwner,
