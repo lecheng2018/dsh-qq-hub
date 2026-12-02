@@ -14,6 +14,8 @@
 //   ⑤ 长度判定先过 sanitizeOutbound：250 字 <inner> 独白 + 20 字正文不许误触发。
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 
 import { createReplyDelivery, readQaDeliveryFlag } from '../src/chat/reply-delivery.js'
 import { normalize } from '../src/core/config.js'
@@ -191,6 +193,36 @@ test('⑤ 250 字 <inner> 独白 + 20 字正文：不误触发长回答保护', 
   assert.ok(sent.every((s) => !String(s.text).includes('inner')), '内心戏不外泄')
   assert.equal(sent.length <= 3, true, `净正文只有几个字，不该走长回答放宽（实际 ${sent.length}）`)
   assert.equal(sent.some((s) => String(s.text).includes('\n')), false, '仍按基线空格合并')
+})
+
+
+// ---------- M3 协同：群内 forceReport 的分页上限 ----------
+// 群里 parseRules.maxBubbles 被抬到 MAX_SAFE_INTEGER（交给投递层合并），旧写法会让
+// 「按章节分页」跟着这个天文数字跑：切完再被合并压回去，页数与内容都不受控。
+// reply-delivery 现在把真实群气泡上限经 rules.reportHardLimit 传进分段器。
+test('⑦ 分段器认 reportHardLimit：forceReport 的分页页数被群上限夹住', async () => {
+  const { parseReply } = await import('../src/chat/reply.js')
+  const lines = Array.from({ length: 14 }, (_, i) => `${i + 1}. 这是一条要点说明，写清楚为什么这么做以及要注意什么，长度大概四十来个字左右。`)
+  const long = lines.join('\n\n')
+  assert.ok(long.length > 500, `要超过 500 字才会走分页，实际 ${long.length}`)
+  const base = { maxChars: 160, maxBubbles: Number.MAX_SAFE_INTEGER, keepReports: true, forceReport: true }
+  const natural = parseReply(long, base)
+  const capped = parseReply(long, { ...base, reportHardLimit: 2 })
+  assert.ok(natural.items.length >= 3, `不设上限时至少切出 3 页（本用例的前提），实际 ${natural.items.length}`)
+  assert.equal(capped.items.length, 2, `reportHardLimit=2 必须把页数压到 2，实际 ${capped.items.length}`)
+  const joined = capped.items.map((i) => i.value).join('\n')
+  assert.match(joined, /1\. 这是一条/, '第一页内容不丢')
+  assert.match(joined, /14\. 这是一条/, '最后一页内容不丢')
+
+  // 投递层：群上限 2 时最终气泡也守 2，且内容完整
+  const tight = fixture({ reply: { maxBubbles: 2 } })
+  await tight.delivery.deliverNow(GROUP, long, { topicMode: 'engaged', forceReport: true })
+  assert.ok(tight.sent.length <= 2, `面板硬顶 2 时投递也要守住，实际 ${tight.sent.length}`)
+  assert.match(tight.sent.map((x) => x.text).join('\n'), /14\. 这是一条/, '合并不能把内容吃掉')
+
+  // 接线守卫：投递层必须把真实上限传给分段器（只测分段器认参数拦不住「没接进装配」这类回归）
+  const deliverySrc = readFileSync(fileURLToPath(new URL('../src/chat/reply-delivery.js', import.meta.url)), 'utf8')
+  assert.match(deliverySrc, /reportHardLimit:\s*groupLimit/, '群内 parseRules 要带上 reportHardLimit')
 })
 
 // ---------- 配置默认与归一化 ----------

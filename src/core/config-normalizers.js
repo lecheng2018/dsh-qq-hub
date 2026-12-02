@@ -267,6 +267,11 @@ function normalizeGroup(c) {
   g.answerContract = bool(g.answerContract, true)
   // M2：触发长回答保护的净正文阈值（先过 sanitizeOutbound 再量）
   g.longAnswerMinChars = Math.round(num(g.longAnswerMinChars, 200, 80, 1000))
+  // M3：群只读联网检索（默认关；次数 0~60/小时，超时 3~60 秒）
+  if (!isObj(g.webQa)) g.webQa = {}
+  g.webQa.enabled = bool(g.webQa.enabled, false)
+  g.webQa.perHour = Math.round(num(g.webQa.perHour, 6, 0, 60))
+  g.webQa.timeoutMs = Math.round(num(g.webQa.timeoutMs, 15000, 3000, 60000))
 }
 
 function normalizeMergeAndReply(c) {

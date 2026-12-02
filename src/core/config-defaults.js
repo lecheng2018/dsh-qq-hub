@@ -195,6 +195,10 @@ export const DEFAULTS_RAW = {
     answerContract: true,
     // M2：净正文超过这么长（剥离 <inner>/思考块之后）才认定为「长回答」，触发投递保护
     longAnswerMinChars: 200,
+    // M3（计划书 v2.1）：群只读联网检索。**默认关**——关着时既不挂工具也不注规则；
+    // 开启后按「每群每小时 perHour 次 + 单回合 1 次 + timeoutMs 超时」在工具内部限流。
+    // 检索底座运行时探测 DSH 的 web 服务（不写进 host.js 的 inject 硬依赖）。
+    webQa: { enabled: false, perHour: 6, timeoutMs: 15000 },
     // 鱼群保护（移植自 surfcore）：同群同类 bot 太多时本轮不参与。名列表留空 = 用模块默认值
     fishGuard: { enabled: true },
     // 群发送配额：QQ 群每分钟最多 10 条，超了消息会真丢（等窗口/重试）

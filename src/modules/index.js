@@ -28,7 +28,11 @@ import contacts from './contacts/index.js'
 import tokenBilling from './token-billing/index.js'
 import completeGuard from './complete-guard/index.js'
 import memoryPrivacy from './memory-privacy/index.js'
+import webLookup from './web-lookup/index.js'
 
 export const BUILTINS = [stickers, voice, memory, reflectionModule, styleModule, qqTools, groupAdmin, imagegen, diary, speakup, purpose, profile, contacts,
   // 移植自 h-D-ACE/dsh-qq 的增强套件（security-lock、affective-graph、token-guardian 已按主人要求移除）
-  tokenBilling, completeGuard, memoryPrivacy]
+  tokenBilling, completeGuard, memoryPrivacy,
+  // M3（计划书 v2.1）：群只读联网检索。模块内部按 group.webQa.enabled + QQHUB_GROUP_WEB_QA
+  // 双重门控，默认关着 = 不挂工具也不注规则，所以内置不影响老用户行为。
+  webLookup]

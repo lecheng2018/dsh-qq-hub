@@ -224,7 +224,9 @@ export function createModularCore({
   const capture = createCapture()
   // 内容型工具（查资料的）：这一轮调过它们就按「报告」排版，不被拆碎（1.3.48 第二层兜底）。
   // 记忆型工具（recall_memory 等）刻意不在其中。集中成一处常量，免得正则漂在两个监听器里。
-  const CONTENT_TOOL_RE = /^(bili_watch|heybox_(feed|watch|hot)|douyin_(watch|recent|browse)|qq_draw_image)$/
+  // M3（计划书 v2.1）：qq_web_lookup 也算内容型工具 —— 查完那轮按报告排版发出，
+  // 免得「1. … 2. …」被聊天分条切碎（页数上限见 reply-delivery 的 reportHardLimit）。
+  const CONTENT_TOOL_RE = /^(bili_watch|heybox_(feed|watch|hot)|douyin_(watch|recent|browse)|qq_draw_image|qq_web_lookup)$/
 
   const faces = createFaces({ onebot, log })
   const sentIds = new Set()
