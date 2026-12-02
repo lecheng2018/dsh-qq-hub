@@ -180,7 +180,13 @@ export function createMemoryLearning({
   function commitExtracted(x, { chatId, cfg, known, about, batch = null }) {
     const op = String(x.op || 'add')
     const target = known.get(String(x.id || '').replace(/^#/, ''))
-    if (op === 'update' && target && target.source !== 'panel') return revise(target.id, x.text, x.importance)
+    if (op === 'update' && target && target.source !== 'panel') {
+      // 审计 M-1（2026-12-02）：跨作用域禁改——群聊提炼拿得到主人的私聊相关条目，
+      // 不拦的话「群友起哄」能直接改写主人私聊记忆（outdated 分支由 supersede
+      // 内部同作用域校验兜底，update 没有那道闸，在这补）。
+      if (String(target.scope || '') !== String(scopeFromChatId(chatId) || '')) return false
+      return revise(target.id, x.text, x.importance)
+    }
     if (op === 'outdated' && target) {
       return supersede({
         oldId: target.id,
@@ -521,6 +527,8 @@ export function createMemoryLearning({
       buildProfile, reflect, learnSelfStyle, consolidate, tick,
       extractionBatches, resolveExtractionBatch,
       dreamConsolidate,
+      // 审计 M-1：契约测试入口（archive 不向外转发，运行面不变）。
+      commitExtracted,
     },
     reload: () => { batchRecoveryError = ''; inMemoryRetry = null },
   }
