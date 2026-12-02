@@ -166,6 +166,8 @@ function normalizeFilesAndSecurity(c) {
   c.security.panel.allowedHosts = strList(c.security.panel.allowedHosts, /[\s,，;；]+/)
     .map((s) => s.toLowerCase())
     .slice(0, 20)
+  // 审计 S-4：IP 字面量从「一律放行」收紧为「回环/本机网卡 + 本开关管局域网段」，默认开（不打扰老部署）
+  c.security.panel.allowLanIps = bool(c.security.panel.allowLanIps, true)
 }
 
 // 全局群策略与单群覆盖共用的数值字段规格表：[key, defaultValue, min, max]

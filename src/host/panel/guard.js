@@ -34,6 +34,7 @@
 // fail-closed：缺头/解析失败/配置非法一律拒绝或回默认值；每个请求现读 config（热生效）。
 
 import net from 'node:net'
+import os from 'node:os'
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '::ffff:127.0.0.1'])
 const MUTATING = new Set(['POST', 'PUT', 'DELETE', 'PATCH'])
@@ -216,18 +217,37 @@ function subPath(req, prefix) {
   return p.startsWith('/') ? p : ''
 }
 
-export function createPanelGuard({ getConfig, log, prefix = DEFAULT_PREFIX, isAuthorized }) {
+export function createPanelGuard({ getConfig, log, prefix = DEFAULT_PREFIX, isAuthorized, networkInterfaces }) {
   const debug = (msg) => { try { log?.debug?.(msg) } catch {} }
+
+  // 审计 S-4（2026-12-02）：Host 校验去掉「IP 字面量一律放行」——那是无条件洞开
+  // （rebinding 到任意公网/路由 IP 也过）。收紧为：回环 + 本机网卡 IP 恒放行；
+  // 其余局域网 IP 字面量由 config.security.panel.allowLanIps（默认 true，不打扰老部署）
+  // 决定；关掉后非本机 IP 想访问面板，必须把域名/IP 显式登记进 allowedHosts。
+  const getNetIfaces = networkInterfaces || (() => { try { return os.networkInterfaces() } catch { return {} } })
+  const isLoopbackIp = (ip) => /^127\./.test(ip) || ip === '::1' || /^::ffff:127\./i.test(ip)
+  function localIpSet() {
+    const set = new Set()
+    try {
+      for (const list of Object.values(getNetIfaces() || {})) {
+        for (const a of list || []) if (a && a.address) set.add(String(a.address).toLowerCase())
+      }
+    } catch { /* 拿不到网卡就只认回环（fail-closed） */ }
+    return set
+  }
 
   function hostAllowed(hostHeader) {
     const name = hostNameOf(hostHeader)
     if (!name) return false // 无 Host：可疑，拒绝
     if (LOCAL_HOSTS.has(name)) return true
-    if (net.isIP(name)) return true // IP 字面量：局域网/回环直访
-    const extra = (getConfig()?.security?.panel?.allowedHosts || [])
-      .map((s) => hostNameOf(String(s)))
-      .filter(Boolean)
-    return extra.includes(name)
+    const cfgPanel = getConfig()?.security?.panel || {}
+    const extra = (cfgPanel.allowedHosts || []).map((s) => hostNameOf(String(s))).filter(Boolean)
+    if (extra.includes(name)) return true
+    if (net.isIP(name)) {
+      if (isLoopbackIp(name) || localIpSet().has(name.toLowerCase())) return true
+      return cfgPanel.allowLanIps !== false
+    }
+    return false
   }
 
   /**

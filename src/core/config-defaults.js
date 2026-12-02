@@ -97,7 +97,7 @@ export const DEFAULTS_RAW = {
     identityGuard: { enabled: true, mode: 'block' },
     // 面板入站防护（M1-A）：Host 白名单的额外放行名单（回环名与 IP 字面量默认放行）。
     // 用 DDNS 域名访问面板的在这里登记，如 ['nas.example.com']
-    panel: { allowedHosts: [] },
+    panel: { allowedHosts: [], allowLanIps: true },
   },
   snowluma: {
     dir: 'C:\\Aurabot\\snowluma', // 主人自己下载解压到这里（EULA 不允许自动部署）
