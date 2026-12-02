@@ -76,9 +76,11 @@ test('空字符串不算没说完，也不报错', () => {
 test('私聊只看到自己的私聊记忆和全局记忆', () => {
   const chat = { kind: 'private', userId: '111', chatId: 'private:111' }
   const v = visibleScopes(chat)
-  assert.deepEqual(v.sort(), ['global', 'private:111'].sort())
+  // 审计 M-4：私聊域新增自己的 qzone:<userId>（空间提炼独立域），隔离语义不放宽
+  assert.deepEqual(v.sort(), ['global', 'private:111', 'qzone:111'].sort())
   assert.equal(isVisible({ scope: 'private:111' }, chat), true)
   assert.equal(isVisible({ scope: 'private:222' }, chat), false, '别人的私聊记忆必须挡住')
+  assert.equal(isVisible({ scope: 'qzone:222' }, chat), false, '别人的空间提炼域必须挡住')
   assert.equal(isVisible({ scope: 'group:999' }, chat), false, '群记忆不能进私聊')
   assert.equal(isVisible({ scope: 'global' }, chat), true)
 })
