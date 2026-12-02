@@ -97,7 +97,10 @@ export function createMemoryCrud({ getConfig, log, session, indexCache, derived,
     if (!t) return { ok: false, message: '内容是空的' }
 
     const ownerQQ = String(getConfig()?.ownerQQ || '')
-    const finalScope = String(scope || '').trim() || scopeFromChatId(chatId) || (ownerQQ ? `private:${ownerQQ}` : 'global')
+    // 审计 M-4（2026-12-02）：chatId='qzone'（空间提炼入口）落独立作用域 qzone:<主人>，
+    // 不再混进 private:<主人>；99 行「无 chatId 时兜底 private:<主人>」原样保留。
+    const qzoneScope = chatId === 'qzone' && ownerQQ ? `qzone:${ownerQQ}` : ''
+    const finalScope = String(scope || '').trim() || qzoneScope || scopeFromChatId(chatId) || (ownerQQ ? `private:${ownerQQ}` : 'global')
     if (!isValidScope(finalScope)) {
       return { ok: false, message: `作用域不合法：${finalScope}（只接受 global / private:<QQ> / group:<群号>）` }
     }
@@ -524,6 +527,8 @@ export function createMemoryCrud({ getConfig, log, session, indexCache, derived,
       for (const m of s.items) {
         let hit = false
         if (m.scope === `private:${from}`) { m.scope = `private:${to}`; m.chatId = `private:${to}`; hit = true }
+        // 审计 M-4：qzone 域（空间提炼）同样跟随主人换号迁移，旧号域不留残留。
+        if (m.scope === `qzone:${from}`) { m.scope = `qzone:${to}`; hit = true }
         if (String(m.about || '') === from) { m.about = to; hit = true }
         if (String(m.aboutName || '') === from) { m.aboutName = to; hit = true }
         if (hit) count++

@@ -48,7 +48,7 @@ export function scopeToFilePath(scope) {
     if (id === '.' || id === '..' || !/^[a-zA-Z0-9_\-\.]+$/.test(id)) {
       throw new Error(`非法的作用域 ID: "${id}"`)
     }
-    if (kind === 'private' || kind === 'group' || kind === 'system') {
+    if (kind === 'private' || kind === 'group' || kind === 'system' || kind === 'qzone') {
       return join(kind, id, 'memory.md')
     }
     if (kind === 'qq') {

@@ -141,6 +141,12 @@ export function createMemoryIndexCache({ getConfig, load, getRev, derived, getKn
   function scopeFromChatId(chatId) {
     const id = String(chatId || '')
     if (id.startsWith('private:') || id.startsWith('group:')) return id
+    // 审计 M-4（2026-12-02）：'qzone'（空间提炼源）映射到 qzone:<主人>；主人未配置返回空
+    // （fail-closed，调用方自己兜底），批量登记/恢复等按 chatId 反推的链路从此不再拿空域。
+    if (id === 'qzone') {
+      const owner = String(getConfig?.()?.ownerQQ || '')
+      return owner ? `qzone:${owner}` : ''
+    }
     return ''
   }
 
@@ -161,6 +167,8 @@ export function createMemoryIndexCache({ getConfig, load, getRev, derived, getKn
     if (!chat || chat.kind === 'system') return false
     if (raw === 'global') return true
     if (raw === scopeOfChat(chat)) return true
+    // 审计 M-4：qzone:<QQ> 只对同号私聊可见（主人私聊能看到自己的空间提炼域）。
+    if (raw.startsWith('qzone:') && chat.kind === 'private' && raw === `qzone:${chat.userId}`) return true
     if (scopeOverrideFn && scopeOverrideFn(raw, chat)) return true
     return false
   }
