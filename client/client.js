@@ -660,25 +660,30 @@ var theme_default = '/* QQ Hub 面板样式 —— 简约现代中性风，原�
 
 // client/src/styles/style-sheet.js
 var STYLE_ID2 = "qq-hub-css";
-var holders = 0;
+var HOLDERS = "__qqhubStyleHolders";
+var totalHolders = 0;
 function mountStyleSheet(doc, css) {
-  holders += 1;
+  totalHolders += 1;
   const existing = doc.getElementById(STYLE_ID2);
   if (existing) {
     if (existing.textContent !== css) existing.textContent = css;
+    existing[HOLDERS] = (existing[HOLDERS] || 0) + 1;
     return existing;
   }
   const style = doc.createElement("style");
   style.id = STYLE_ID2;
   style.textContent = css;
+  style[HOLDERS] = 1;
   doc.head.append(style);
   return style;
 }
 function releaseStyleSheet(doc) {
-  holders = Math.max(0, holders - 1);
-  if (holders > 0) return false;
+  totalHolders = Math.max(0, totalHolders - 1);
   const stale = doc.getElementById(STYLE_ID2);
   if (!stale) return false;
+  const left = Math.max(0, (typeof stale[HOLDERS] === "number" ? stale[HOLDERS] : 1) - 1);
+  stale[HOLDERS] = left;
+  if (left > 0) return false;
   if (typeof stale.remove === "function") stale.remove();
   else if (stale.parentNode && typeof stale.parentNode.removeChild === "function") stale.parentNode.removeChild(stale);
   return true;
@@ -4681,6 +4686,7 @@ function QQHubPage() {
   const toastTimer = useRef(null);
   const revRef = useRef(0);
   const saveRevRef = useRef(null);
+  const pollSeqRef = useRef(0);
   const aliveRef = useRef(true);
   const dirtyRef = useRef(false);
   const saveRef = useRef(null);
@@ -4694,8 +4700,9 @@ function QQHubPage() {
   };
   const reload = useCallback(async () => {
     const rev = revRef.current;
+    const seq = ++pollSeqRef.current;
     const r = await get("/state");
-    if (!aliveRef.current || rev !== revRef.current) return;
+    if (!aliveRef.current || rev !== revRef.current || seq !== pollSeqRef.current) return;
     if (!r || r.ok === false) {
       setErr(r && r.message ? r.message : "读不到插件状态");
       return;
