@@ -110,19 +110,21 @@ function parseEntryBody(lines, format = MEMORY_FORMAT_V1) {
 
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i]
-    const trimmed = rawLine.trim()
+    // 审计 M-2（2026-12-02）：结构匹配一律用**未 trim 的原始行**——写侧的结构行只出现在
+    // 第 0 列（v2 也只转义行首），正文里缩进的 ###/####/注释标记必须按数据对待。
+    // 旧的 trim 后匹配让「  #### 来源与依据」开区、缩进 entry 标记触发嵌套异常（静默搬家）。
 
     // 提取条目顶部标题（如 ### 饮食偏好）
-    if (!title && currentSection === 'body' && contentLines.length === 0 && /^###\s+/.test(trimmed)) {
-      title = trimmed.replace(/^###\s+/, '')
+    if (!title && currentSection === 'body' && contentLines.length === 0 && /^###\s+/.test(rawLine)) {
+      title = rawLine.replace(/^###\s+/, '')
       continue
     }
 
-    if (SECTION_EVIDENCE_RE.test(trimmed)) {
+    if (SECTION_EVIDENCE_RE.test(rawLine)) {
       currentSection = 'evidence'
       continue
     }
-    if (SECTION_REVISION_RE.test(trimmed)) {
+    if (SECTION_REVISION_RE.test(rawLine)) {
       currentSection = 'revision'
       continue
     }
@@ -203,8 +205,8 @@ export function parseMarkdownArchive(markdownRaw, { expectedScope = '' } = {}) {
 
   for (let i = 0; i < bodyLines.length; i++) {
     const line = bodyLines[i]
-    const trimmed = line.trim()
-    const startMatch = trimmed.match(ENTRY_START_RE)
+    // 审计 M-2：块边界按原始行匹配（写侧永远在第 0 列输出），缩进的标记行是正文数据。
+    const startMatch = line.match(ENTRY_START_RE)
 
     if (startMatch) {
       if (inEntry) {
@@ -228,7 +230,7 @@ export function parseMarkdownArchive(markdownRaw, { expectedScope = '' } = {}) {
       continue
     }
 
-    if (ENTRY_END_RE.test(trimmed)) {
+    if (ENTRY_END_RE.test(line)) {
       if (!inEntry) {
         throw new Error(`解析错误（行 ${i + 1}）：遇到未配对的 entry 闭合标记 <!-- /qqhub:entry -->`)
       }
@@ -253,7 +255,7 @@ export function parseMarkdownArchive(markdownRaw, { expectedScope = '' } = {}) {
     if (inEntry) {
       entryLines.push(line)
     } else {
-      if (!/^##\s+(当前记忆|历史记录|历史档案)\s*$/.test(trimmed)) {
+      if (!/^##\s+(当前记忆|历史记录|历史档案)\s*$/.test(line)) {
         prologueLines.push(line)
       }
     }

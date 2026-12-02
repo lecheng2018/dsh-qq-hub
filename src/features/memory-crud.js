@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { withPersonaId, isSubjectiveEntry, effectivePersonaId } from './memory-persona-track.js'
 import { TOTAL_CAP, contradicts, evictScopeItems, quotaForScope, search, similarity, tokenize } from './memory-core.js'
 import { isValidScope } from './memory-scope.js'
+import { serializeMarkdownArchive, parseMarkdownArchive, diffRoundTrip, MEMORY_FORMAT } from './memory-markdown.js'
 
 const TAG_SPLIT_RE = /[,\s，、]+/
 function normalizeTags(tags) {
@@ -234,16 +235,38 @@ export function createMemoryCrud({ getConfig, log, session, indexCache, derived,
       let updated = 0
       let skipped = 0
       let rejected = null
+      // 审计 M-2（2026-12-02）：单条往返自检失败的条目「跳过 + 告警」，不再让一条坏内容
+      // 把整批（乃至整个作用域写盘）阻断。先在克隆态试放、拿落地形态做编解码对账。
+      const roundTripProblems = (item) => {
+        try {
+          const scope = String(item.scope || 'global')
+          const raw = serializeMarkdownArchive({ meta: { format: MEMORY_FORMAT, scope }, entries: [item] })
+          const parsed = parseMarkdownArchive(raw, { expectedScope: scope })
+          return diffRoundTrip(parsed.entries, [item])
+        } catch (error) {
+          return [error.message]
+        }
+      }
       for (const entry of list) {
-        const r = applyAdd(s, entry, { evict: false })
+        const probeState = structuredClone(s)
+        const r = applyAdd(probeState, entry, { evict: false })
         if (!r.ok) {
           skipped++
           rejected ||= r.message
           continue
         }
-        if (r.updated) updated++
+        const targetId = String(r.updated || r.id)
+        const item = probeState.items.find((m) => String(m.id) === targetId)
+        const problems = item ? roundTripProblems(item) : ['探针未找到落地条目']
+        if (problems.length) {
+          skipped++
+          log?.warn?.(`记忆库：单条往返自检失败已跳过（${r.scope}｜${targetId}）：${problems[0]}`)
+          continue
+        }
+        const real = applyAdd(s, entry, { evict: false })
+        if (real.updated) updated++
         else added++
-        if (r.scope) touchedScopes.add(r.scope)
+        if (real.scope) touchedScopes.add(real.scope)
       }
       if (!(added || updated)) {
         return abort({ ok: !rejected, message: rejected || '✓', added, updated, skipped })
