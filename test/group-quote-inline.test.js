@@ -66,12 +66,12 @@ function capturingDsh({ assistantReply = '收到' } = {}) {
   return { ctx, prompts }
 }
 
-function makeCore(dsh, { onebotCalls = [], messages = {} } = {}) {
+function makeCore(dsh, { onebotCalls = [], messages = {}, groupOver = {} } = {}) {
   const cfg = {
     enabled: true, dryRun: false, botQQ: '20000002', ownerQQ: '10000001', ownerName: '主人',
     allow: { private: ['10000001'], groups: ['888'] }, longTasks: false,
     merge: { waitSec: 0.02, maxSec: 0.1, groupWaitSec: 0.02, groupMaxSec: 0.1 },
-    group: { interjectChance: 0, quota: { enabled: false } },
+    group: { interjectChance: 0, quota: { enabled: false }, ...groupOver },
     security: { identityGuard: { enabled: false } },
     voice: { enabled: false, autoChance: 0 }, stickers: { enabled: false, faces: false, autoChance: 0 },
     reply: { groupMaxChars: 500, maxBubbles: 3 },
@@ -114,7 +114,9 @@ test('群聊提示词：引用说明必须内联在发言人行内，末尾不�
     '101': { sender: { user_id: 900000011, nickname: 'kiss伏太' }, message: [{ type: 'text', data: { text: '豆包变了' } }] },
     '102': { sender: { user_id: 900000010, nickname: '洛书' }, message: [{ type: 'text', data: { text: '接炮机更爽了' } }] },
   }
-  const core = makeCore(dsh, { messages })
+  // M4（ownerNeutralInGroup 默认开）之后，群内不再标注「主人」。本用例钉的是**旧口径**，
+  // 所以显式关掉开关保留这条兼容性校验；默认口径由 test/prompt-owner-neutral.test.js 覆盖。
+  const core = makeCore(dsh, { messages, groupOver: { ownerNeutralInGroup: false } })
   try {
     // 模拟现场：
     // [1] 用户A: 那确实

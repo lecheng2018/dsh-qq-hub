@@ -239,7 +239,7 @@ export function createInboundRouter({
           const repliedToBot = Boolean(quoted?.ok && quoted.isBot)
           if (buffered) {
             if (repliedToBot) buffered.direct = true
-            if (quoted) buffered.quoteNote = quoteNote(quoted)
+            if (quoted) buffered.quoteNote = quoteNote(quoted, { inGroup: true })
           }
           return applyHook(groupGate.decideGroupReplyFor({ chatKey: inbound.chatKey, text, mentioned, userId, nick, repliedToBot }))
         })

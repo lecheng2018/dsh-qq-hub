@@ -261,6 +261,8 @@ function normalizeGroup(c) {
   g.ownerBrief.enabled = bool(g.ownerBrief.enabled, false)
   g.ownerBrief.lines = num(g.ownerBrief.lines, 12, 1, 30)
   g.ownerBrief.groups = qqList(g.ownerBrief.groups)
+  // M4：群内隐藏主人称呼（默认开，显式 false 才回到旧口径）
+  g.ownerNeutralInGroup = bool(g.ownerNeutralInGroup, true)
 }
 
 function normalizeMergeAndReply(c) {

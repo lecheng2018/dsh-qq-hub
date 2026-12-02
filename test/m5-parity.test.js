@@ -74,9 +74,16 @@ test('审计§1 群回复闸：插话关+没@ 不回（group-pass，不烧 token
 })
 
 test('审计§1 群上下文拼接：上一轮群聊内容进本轮提示词，主人只标「主人」不落号码', async () => {
-  const { core, dsh } = await coreFixture({ brain: async ({ text }) => `看见了:${text.slice(0, 20)}` })
+  // M4 之后群内默认不再标注「主人」（group.ownerNeutralInGroup 默认开）。
+  // 这条用例钉的是**旧口径**（主人只标「主人」不落号码），故显式关掉开关保留兼容校验；
+  // 新默认口径由 test/prompt-owner-neutral.test.js 覆盖。interjectChance: 0 保证只有 @ 起回合。
+  const { core, dsh } = await coreFixture({
+    cfg: { group: { interjectChance: 0, ownerNeutralInGroup: false } },
+    brain: async ({ text }) => `看见了:${text.slice(0, 20)}`,
+  })
   try {
     await core.dispatchLegacyEvent(grpEv(777, 555, '先聊两句'))          // 被闸拦但进缓冲
+    await core.dispatchLegacyEvent(grpEv(777, '10000001', '主人在群里插一句')) // 主人在群里发言 → 只标「主人」 /* pii-scan:ignore 测试假号 */
     await core.dispatchLegacyEvent(privEv('10000001', '主人插一句'))      // 私聊
     await core.dispatchLegacyEvent(grpEv(777, 555, '在吗', true))          // @ → 进回合
     await wait(500)
@@ -84,6 +91,7 @@ test('审计§1 群上下文拼接：上一轮群聊内容进本轮提示词，�
     const g = dsh.turns[1] // 群回合
     assert.match(g.userText, /刚才新说的/, '带缓冲上下文')
     assert.match(g.userText, /u555\(555\)[^\n]*先聊两句/, '上一句群消息进上下文')
+    assert.match(g.userText, /\[2\] 主人：主人在群里插一句/, '旧口径：群里主人标「主人」')
     assert.doesNotMatch(g.userText, /主人\(10000001\)/, '主人不落真实号码')
   } finally { await core.dispose(); await coreFixture && null }
 })

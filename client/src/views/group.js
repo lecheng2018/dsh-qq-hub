@@ -66,6 +66,9 @@ function Group({ draft, setDraft }) {
         <Row label="回复失败群内提醒" hint="报错或网络断开没回出来时在群里说一声，关则默默吞掉">{f.sw('group.failNotice')}</Row>
         <Row label="被禁言自动暂停" hint="被群管理员禁言时暂停往这个群发消息直到解禁">{f.sw('group.muteDetect')}</Row>
 
+        <div className="ab-section-title">群内身份口径</div>
+        <Row label="群里不提「主人」" hint="打开后：群聊上下文、引用转述、群管提示都不写「主人」，按普通群友口径来，省得她在群里顺口说漏。防冒充条款和群管权限校验一个字不松，私聊不受影响。">{f.sw('group.ownerNeutralInGroup')}</Row>
+
         <FoldSection title="防两只 Bot 互相刷屏（高级选项）" desc="群里还有另一只用类似人设的 bot 时防死循环互刷" defaultOpen={false}>
           <Row label="启用防御" hint="群里还有另一只用类似人设的 bot 时，避免接对方的话停不下来">{f.sw('group.fishGuard.enabled')}</Row>
           {draft.group && draft.group.fishGuard && draft.group.fishGuard.enabled ? (
