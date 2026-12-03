@@ -263,6 +263,8 @@ function normalizeGroup(c) {
   g.ownerBrief.groups = qqList(g.ownerBrief.groups)
   // M4：群内隐藏主人称呼（默认开，显式 false 才回到旧口径）
   g.ownerNeutralInGroup = bool(g.ownerNeutralInGroup, true)
+  // M1：静态回答契约（默认开）
+  g.answerContract = bool(g.answerContract, true)
 }
 
 function normalizeMergeAndReply(c) {
