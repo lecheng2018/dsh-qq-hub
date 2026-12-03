@@ -151,7 +151,12 @@ export const DEFAULTS_RAW = {
   chatModels: { privateDefault: { provider: '', model: '', reasoningEffort: '' }, groupDefault: { provider: '', model: '', reasoningEffort: '' }, privates: {}, groups: {} },
   merge: { enabled: true, waitSec: 2.5, maxSec: 8, groupWaitSec: 5, groupMaxSec: 15 },
   // 分条：她自己断的句（|||）优先，字数只当兜底。群里句子短、私聊可以长一点。
-  reply: { groupMaxChars: 40, privateMaxChars: 120, maxBubbles: 6, keepReports: true }, // 分条只走规则：她写的 ||| 优先，字数只当兜底
+  reply: {
+    groupMaxChars: 40, privateMaxChars: 120, maxBubbles: 6, keepReports: true,
+    // M2（计划书 v2.1）：群里被认真提问的长回答保护——放宽单泡软上限与气泡数，
+    // 合并处保留换行（编号/步骤不再被空格糊掉）。仍受 maxBubbles 硬顶与 text_lite 约束。
+    qaGroupProtection: true, qaGroupMaxChars: 160, qaGroupMaxBubbles: 4,
+  }, // 分条只走规则：她写的 ||| 优先，字数只当兜底
   imageGen: {
     enabled: false,
     provider: 'openai', // openai / custom；codex = 实验性订阅接法（需单独登录）
@@ -188,6 +193,8 @@ export const DEFAULTS_RAW = {
     // M1（计划书 v2.1）：静态回答契约——被认真提问时先给结论再给依据，允许比平时长；
     // 闲聊仍保持短。关掉后规则文本逐字回到基线。
     answerContract: true,
+    // M2：净正文超过这么长（剥离 <inner>/思考块之后）才认定为「长回答」，触发投递保护
+    longAnswerMinChars: 200,
     // 鱼群保护（移植自 surfcore）：同群同类 bot 太多时本轮不参与。名列表留空 = 用模块默认值
     fishGuard: { enabled: true },
     // 群发送配额：QQ 群每分钟最多 10 条，超了消息会真丢（等窗口/重试）

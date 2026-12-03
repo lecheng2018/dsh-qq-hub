@@ -5,6 +5,24 @@ import { updateClosureState } from './conversation-closure.js'
 import { calculateTypingCadence, typingWaitAfter, typingCadenceEnabled } from './reply-cadence.js'
 import { policyFor, resolveEngagedBudget } from './group-policy.js'
 import { applyTextLiteRules } from './text-lite.js'
+import { sanitizeOutbound } from './reply-sanitize.js'
+import { isLongDocument } from './reply-document.js'
+
+/**
+ * M2（计划书 v2.1）灰度开关：群聊长回答投递保护。
+ *
+ * 与 `readAtmosphereGate` 反着来——这一层是「把被糊掉的排版还回去」，默认开启更安全，
+ * 所以只有**显式**写了 off / 0 / false 才关掉（快速回滚用），其余（未设置、空串、乱码、
+ * 非字符串）一律按开启处理。纯函数，不改 env。
+ * @param {Record<string, unknown>} [env]
+ * @returns {boolean}
+ */
+export function readQaDeliveryFlag(env = process.env) {
+  let raw
+  try { raw = env?.QQHUB_QA_DELIVERY } catch { raw = undefined }
+  if (typeof raw === 'string') return !['off', '0', 'false'].includes(raw.trim().toLowerCase())
+  return true
+}
 
 // AC-2 的字面要求：律动计算从投递模块表面也能直接取到。
 // 真身仍然只有一份，定义在 reply-cadence.js（纯函数，便于单测与复用），这里只是 re-export。
@@ -142,6 +160,24 @@ export function createReplyDelivery({
     if (textLiteApplies) {
       rules = applyTextLiteRules(rules, opts.textLiteLimits)
     }
+    // M2（计划书 v2.1）· 长回答投递保护：群里一段被认真提问的回答（净正文 ≥longAnswerMinChars，
+    // 或者本身就是文档型长内容）不该被 40 字上限切成七八条再用空格糊回一坨。
+    // 三道闸门缺一不可：
+    //   · 先过 sanitizeOutbound 再判长度 —— <inner>/思考块残片会把字数撑虚（250 字独白 + 20 字正文）；
+    //   · 显式 !textLiteApplies —— text_lite 是「只收紧不放宽」的闸（text-lite.js:4），长回答绝不放宽它；
+    //   · 环境变量 / 配置双开关，关掉后逐字回到基线。
+    const cleanForLen = sanitizeOutbound(text).trim()
+    const qaEnabled = readQaDeliveryFlag(process.env) && cfg.reply?.qaGroupProtection !== false
+    const minChars = Number(cfg.group?.longAnswerMinChars) || 200
+    const longAnswer = Boolean(
+      qaEnabled && inGroup && !textLiteApplies
+      && (cleanForLen.length >= minChars || isLongDocument(cleanForLen)),
+    )
+    const joiner = longAnswer ? '\n' : ' '
+    if (longAnswer) {
+      // 单泡软上限抬到 qaGroupMaxChars（默认 160）：面板把 groupMaxChars 调大时以面板为准。
+      rules.maxChars = Math.max(Number(rules.maxChars) || 0, Number(cfg.reply?.qaGroupMaxChars) || 160)
+    }
     // 群上限不超过配置上限时，由群合并统一限制；避免解析时跨媒体合并文字并丢掉引用。
     // US-006 · 四态收尾：只收紧不放宽 —— 但收紧的是**自动切出来**的气泡数。
     // 她自己写的 ||| 是硬边界：软顶写进 softMaxBubbles（parseReply 里再与显式条数取大），
@@ -197,7 +233,10 @@ export function createReplyDelivery({
       if (all.length <= cfg.voice.autoMaxChars && random() < cfg.voice.autoChance) items = [{ kind: 'voice', value: all }]
     }
 
-    const groupLimit = Math.max(1, Math.min(3, Number(rules.maxBubbles) || 3))
+    // M2：长回答放宽到 qaGroupMaxBubbles，但**永远不超过面板硬顶** reply.maxBubbles
+    // （主人手动设 2 就还是 2）。非长回答时 baseGroupCap=3，与旧公式逐字等价。
+    const baseGroupCap = longAnswer ? (Number(cfg.reply?.qaGroupMaxBubbles) || 4) : 3
+    const groupLimit = Math.max(1, Math.min(baseGroupCap, Number(rules.maxBubbles) || baseGroupCap))
     let needsGroupPacking = false
     if (inGroup && items.length > groupLimit) {
       const nonText = items.filter((i) => i.kind !== 'text' && i.kind !== 'voice')
@@ -217,7 +256,7 @@ export function createReplyDelivery({
         if (mergeAt < 0) break
         const a = items[mergeAt]
         const b = items[mergeAt + 1]
-        items.splice(mergeAt, 2, { ...a, value: `${a.value} ${b.value}`, ...(a.replyTo || b.replyTo ? { replyTo: a.replyTo || b.replyTo } : {}) })
+        items.splice(mergeAt, 2, { ...a, value: `${a.value}${joiner}${b.value}`, ...(a.replyTo || b.replyTo ? { replyTo: a.replyTo || b.replyTo } : {}) })
       }
       needsGroupPacking = items.length > groupLimit
       log.info(`${chatId}：回复超过 ${groupLimit} 条，按原顺序合并相邻气泡`)
@@ -273,7 +312,7 @@ export function createReplyDelivery({
         const b = packed[mergeAt + 1]
         const parts = [...(a.kind === 'mixed' ? a.parts : [a]), ...(b.kind === 'mixed' ? b.parts : [b])]
         const replyTo = a.replyTo || b.replyTo
-        packed.splice(mergeAt, 2, { kind: 'mixed', parts, value: parts.filter((part) => part.kind === 'text').map((part) => part.value).join(' '), ...(replyTo ? { replyTo } : {}) })
+        packed.splice(mergeAt, 2, { kind: 'mixed', parts, value: parts.filter((part) => part.kind === 'text').map((part) => part.value).join(joiner), ...(replyTo ? { replyTo } : {}) })
       }
       if (packed.length <= groupLimit) items = packed
       else {
@@ -287,7 +326,7 @@ export function createReplyDelivery({
         for (let i = 0; i < textItems.length; i++) {
           const group = merged.length === slots - 1 ? textItems.slice(i) : [textItems[i]]
           const replyTo = group.find((item) => item.replyTo)?.replyTo
-          merged.push({ kind: 'text', value: group.map((item) => item.value).join(' '), ...(replyTo ? { replyTo } : {}) })
+          merged.push({ kind: 'text', value: group.map((item) => item.value).join(joiner), ...(replyTo ? { replyTo } : {}) })
           if (group.length > 1) break
         }
         items = [...merged, ...nonText]
