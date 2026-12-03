@@ -8,8 +8,24 @@ import { join } from 'node:path'
 
 import { createHttpKit } from '../src/host/http.js'
 import { createPanelGuard } from '../src/host/panel/guard.js'
-import tiebaReader from '../extensions/tieba-reader/index.mjs'
 import distill from '../extensions/distill/index.mjs'
+
+// 审计 E3（2026-12-02）：tieba-reader/index.mjs → tieba.mjs 会拉起它自带的
+// extensions/tieba-reader/node_modules/cheerio。只装根依赖的环境跑 npm test 时，
+// 静态 import 会让整个文件在加载期就炸，连坐本文件 4 个不碰扩展的用例。
+// 改为动态加载：本地缺依赖只 skip 贴吧那条用例；CI 上（verify.yml 保证已
+// npm ci --prefix extensions/tieba-reader）缺依赖必须报错，不许静默跳。
+async function loadTiebaReader () {
+  try {
+    return (await import('../extensions/tieba-reader/index.mjs')).default
+  } catch (err) {
+    if (process.env.CI) throw new Error(`CI 上 tieba-reader 导入失败（扩展依赖必须安装）：${err.message}`, { cause: err })
+    // 审计整改（#292 review）：只有「扩展依赖没装」才允许本地 skip；
+    // 语法错误/运行期抛错是真问题，必须原样炸出来，不许被 skip 掩盖。
+    if (err?.code === 'ERR_MODULE_NOT_FOUND') return null
+    throw err
+  }
+}
 
 const HOST = '127.0.0.1:5666'
 const log = { debug() {}, info() {}, warn() {}, error() {} }
@@ -102,7 +118,12 @@ function extensionRoutes (mod, dataDir, core = {}) {
   return calls
 }
 
-test('T2.2：贴吧扩展写路由 sideEffect: true，只读路由 false', () => {
+test('T2.2：贴吧扩展写路由 sideEffect: true，只读路由 false', async (t) => {
+  const tiebaReader = await loadTiebaReader()
+  if (!tiebaReader) {
+    t.skip('未安装扩展依赖（npm ci --prefix extensions/tieba-reader）')
+    return
+  }
   const dir = mkdtempSync(join(tmpdir(), 'b2-tieba-'))
   try {
     const map = Object.fromEntries(extensionRoutes(tiebaReader, dir).map((r) => [r.path, r.sideEffect]))

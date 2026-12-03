@@ -274,7 +274,7 @@ test('mimoSynth：参考音频超过 15MB 拒绝（防整段音频塞进请求�
   const fd = openSync(big, 'w')
   writeSync(fd, Buffer.alloc(15 * 1024 * 1024 + 1, 0x22))
   closeSync(fd)
-  respond = () => { res.writeHead(200); res.end() }
+  respond = (res) => { res.writeHead(200); res.end() }
   await assert.rejects(() => mimoSynth('你好', { apiKey: 'sk', refAudio: big }), /太大/)
   rmSync(big, { force: true })
 })
