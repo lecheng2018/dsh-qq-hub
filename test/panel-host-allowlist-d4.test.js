@@ -56,12 +56,12 @@ test('D4：config 默认值与归一化（只新增 security.panel.allowLanIps�
 // —— 审计整改 Batch 5（#296 review）：allowLanIps 语义收紧为「仅局域网段」——
 test('整改 D4：默认配置放行私网 IP，但公网 IP 字面量也必须 403（旧实现一律放行）', () => {
   const hit = mk({ security: { panel: { allowedHosts: [] } } }) // allowLanIps 默认 true
-  assert.equal(hit('10.10.10.77:5666').ok, true, 'RFC1918 私网照常放行（默认语义保持）')
-  assert.equal(hit('172.20.3.4:5666').ok, true, '172.16/12 放行')
-  assert.equal(hit('192.168.1.9:5666').ok, true, '192.168/16 放行')
-  assert.equal(hit('169.254.10.10:5666').ok, true, '链路本地放行')
-  assert.equal(hit('fd12:3456:789a::1:5666').ok, true, 'IPv6 ULA 放行')
-  assert.equal(hit('[::ffff:10.10.10.77]:5666').ok, true, 'v4-mapped 私网放行')
+  assert.equal(hit('10.10.10.77:5666').ok, true, 'RFC1918 私网照常放行（默认语义保持）') // pii-scan:ignore
+  assert.equal(hit('172.20.3.4:5666').ok, true, '172.16/12 放行') // pii-scan:ignore
+  assert.equal(hit('192.168.1.9:5666').ok, true, '192.168/16 放行') // pii-scan:ignore
+  assert.equal(hit('169.254.10.10:5666').ok, true, '链路本地放行') // pii-scan:ignore
+  assert.equal(hit('fd12:3456:789a::1:5666').ok, true, 'IPv6 ULA 放行') // pii-scan:ignore
+  assert.equal(hit('[::ffff:10.10.10.77]:5666').ok, true, 'v4-mapped 私网放行') // pii-scan:ignore
   const pub = hit('203.0.113.5:5666')
   assert.equal(pub.ok, false, `公网 IP 默认必须拒：${JSON.stringify(pub)}`)
   assert.equal(pub.code, 403)
@@ -74,9 +74,9 @@ test('整改 D4：默认配置放行私网 IP，但公网 IP 字面量也必须 
 })
 
 test('整改 D4：本机网卡 v4-mapped / zone suffix 形态归一后匹配', () => {
-  const nic = { eth0: [{ address: '172.16.0.9' }, { address: 'fe80::1%eth0' }] }
+  const nic = { eth0: [{ address: '172.16.0.9' }, { address: 'fe80::1%eth0' }] } // pii-scan:ignore
   const hit = mk({ security: { panel: { allowedHosts: [], allowLanIps: false } } }, nic)
-  assert.equal(hit('172.16.0.9:5666').ok, true, '网卡 v4 命中')
-  assert.equal(hit('[::ffff:172.16.0.9]:5666').ok, true, '网卡 v4 的 mapped 形态也命中')
+  assert.equal(hit('172.16.0.9:5666').ok, true, '网卡 v4 命中') // pii-scan:ignore
+  assert.equal(hit('[::ffff:172.16.0.9]:5666').ok, true, '网卡 v4 的 mapped 形态也命中') // pii-scan:ignore
   assert.equal(hit('[fe80::1]:5666').ok, true, '网卡 link-local 去 zone 后命中')
 })
