@@ -146,7 +146,7 @@ function Diary({ st, draft, setDraft, toast }) {
             <Btn small kind="ghost" title="刷新空间状态" onClick={load}>
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6.1 7a7 7 0 0 1 11.6-1L20 9M4 15l2.3 3A7 7 0 0 0 17.9 17" /></svg>
             </Btn>
-            <Btn small kind="primary" onClick={async () => { toast('她在写了…'); try { const r = await post('/diary/run', {}); toast(r.ok ? (r.dryRun ? '写好了（试运行，没真发）' : '发出去了') : r.message) } catch (e) { toast(e.message) } finally { await load() } }}>现在写一篇</Btn>
+            <Btn small kind="primary" onClick={async () => { toast('她在写了…'); try { const r = await post('/diary/run', {}, { timeoutMs: 60000 }); toast(r.ok ? (r.dryRun ? '写好了（试运行，没真发）' : '发出去了') : r.message) } catch (e) { toast(e.message) } finally { await load() } }}>现在写一篇</Btn>
           </div>
         )}
       >

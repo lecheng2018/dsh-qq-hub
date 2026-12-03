@@ -83,7 +83,7 @@ function Memory({ st, draft, setDraft, toast }) {
           </div>
         ) : null}
         <div className="ab-flex">
-          <Btn small kind="primary" onClick={async () => { toast('正在整理，可能要一两分钟…'); const r = await post('/memory/extract', {}); toast(r.message, r.ok ? 'ok' : 'err'); load(); loadIns(); setProfileRev((v) => v + 1) }}>现在整理一次</Btn>
+          <Btn small kind="primary" onClick={async () => { toast('正在整理，可能要一两分钟…'); const r = await post('/memory/extract', {}, { timeoutMs: 120000 }); toast(r.message, r.ok ? 'ok' : 'err'); load(); loadIns(); setProfileRev((v) => v + 1) }}>现在整理一次</Btn>
           <Btn
             small disabled={reloading}
             onClick={async () => {
@@ -204,7 +204,7 @@ function Memory({ st, draft, setDraft, toast }) {
             vec.enabled ? (
               <span className="ab-flex">
                 <span className="ab-small" style={{ color: 'var(--ab-ok)', flex: 1 }}>● {vec.model || '?'}（{vec.dim} 维）· 已向量 {vec.vectors || 0} 条{vec.pending ? '，待补全 ' + vec.pending + ' 个作用域' : ''}</span>
-                <Btn small disabled={!!vecBusy} onClick={async () => { setVecBusy(true); try { const r = await post('/memory/vector/backfill', {}); toast(r.message || ('存量补全完成，这次向量化 ' + (r.embedded || 0) + ' 条'), r.ok ? 'ok' : 'err'); loadVec() } catch (error) { toast(error.message, 'err') } finally { setVecBusy(false) } }}>{vecBusy ? '补全中…' : '补全存量向量'}</Btn>
+                <Btn small disabled={!!vecBusy} onClick={async () => { setVecBusy(true); try { const r = await post('/memory/vector/backfill', {}, { timeoutMs: 120000 }); toast(r.message || ('存量补全完成，这次向量化 ' + (r.embedded || 0) + ' 条'), r.ok ? 'ok' : 'err'); loadVec() } catch (error) { toast(error.message, 'err') } finally { setVecBusy(false) } }}>{vecBusy ? '补全中…' : '补全存量向量'}</Btn>
               </span>
             ) : <span className="ab-small" style={{ color: 'var(--ab-dim)' }}>未开启 —— 在下面「接口与阈值」里填 Embeddings 接口地址、API Key，打开「语义召回」</span>
           ) : '…'}
@@ -271,7 +271,7 @@ function ProfileRow({ p, toast, onChanged }) {
         {open ? (
           <Btn
             small kind="ghost" disabled={busy}
-            onClick={async () => { setBusy(true); const r = await post('/profiles/rebuild', { qq: p.qq, scope: p.scope }); setBusy(false); toast(r.message, r.ok ? 'ok' : 'err'); onChanged() }}
+            onClick={async () => { setBusy(true); const r = await post('/profiles/rebuild', { qq: p.qq, scope: p.scope }, { timeoutMs: 60000 }); setBusy(false); toast(r.message, r.ok ? 'ok' : 'err'); onChanged() }}
           >
             {busy ? '重写中…' : '按记忆重写'}
           </Btn>

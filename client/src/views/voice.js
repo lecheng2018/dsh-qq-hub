@@ -31,7 +31,7 @@ function Voice({ st, draft, setDraft, toast, reload }) {
           <Fragment>
             {!st.voice.edgeInstalled ? (
               <Row label="edge-tts" hint="装在插件自己的 Python 环境里，不影响系统">
-                <Btn small onClick={async () => { toast('正在安装，可能要一两分钟…'); const r = await post('/voice/install'); toast(r.message); reload() }}>安装 edge-tts</Btn>
+                <Btn small onClick={async () => { toast('正在安装，可能要一两分钟…'); const r = await post('/voice/install', {}, { timeoutMs: 120000 }); toast(r.message); reload() }}>安装 edge-tts</Btn>
               </Row>
             ) : null}
             <Row label="音色">
@@ -141,7 +141,7 @@ function Voice({ st, draft, setDraft, toast, reload }) {
         <div className="ab-section-title">效果试听</div>
         <Row label="试听" hint="先保存设置再试听">
           <input className="ab-input" value={txt} onChange={(e) => setTxt(e.target.value)} />
-          <Btn small onClick={async () => { const r = await post('/voice/test', { text: txt }); if (r.ok) setSrc('data:' + r.mime + ';base64,' + r.data); else toast(r.message) }}>生成</Btn>
+          <Btn small onClick={async () => { const r = await post('/voice/test', { text: txt }, { timeoutMs: 60000 }); if (r.ok) setSrc('data:' + r.mime + ';base64,' + r.data); else toast(r.message) }}>生成</Btn>
           {src ? <audio src={src} controls autoPlay style={{ height: 36, maxWidth: '100%' }} /> : null}
         </Row>
       </Card>
@@ -168,7 +168,7 @@ function AsrStatus({ toast }) {
         {s === null ? '查询中…' : s.enabled ? 'DSH 识别：' + phase : 'DSH 识别：没开启（DSH「插件」→「语音输入」）'}
       </span>
       {s && s.enabled && !ready ? <Btn small onClick={async () => { const r = await post('/voice/asr-prepare'); toast(r.message); load() }}>下载识别模型</Btn> : null}
-      {ready ? <Btn small onClick={async () => { toast('正在测试…'); const r = await post('/voice/asr-test', { text: '今天想吃白米饭' }); toast(r.ok ? '念的是「' + r.said + '」，听成了「' + r.heard + '」' : r.message) }}>测试一下</Btn> : null}
+      {ready ? <Btn small onClick={async () => { toast('正在测试…'); const r = await post('/voice/asr-test', { text: '今天想吃白米饭' }, { timeoutMs: 120000 }); toast(r.ok ? '念的是「' + r.said + '」，听成了「' + r.heard + '」' : r.message) }}>测试一下</Btn> : null}
     </div>
   )
 }

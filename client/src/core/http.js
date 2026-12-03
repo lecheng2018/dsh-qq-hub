@@ -14,10 +14,20 @@ const readJson = (r) => r.text().then((text) => {
   const snippet = String(text || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140)
   return { ok: false, status: r.status, message: 'HTTP ' + r.status + '：' + (snippet || '空响应') }
 })
-const failed = (e) => ({ ok: false, message: '连不上插件：' + (e && e.message ? e.message : e) + '（接口 ' + API + '）' })
-const get = (p) => fetch(API + p, { cache: 'no-store' }).then(readJson).catch(failed)
-const post = (p, body) =>
-  fetch(API + p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}) })
+const failed = (e) => {
+  // 审计 U-1：AbortSignal.timeout 掐掉的请求要说人话（不是「连不上插件：The signal has been aborted」）
+  if (e && (e.name === 'TimeoutError' || /timeout/i.test(String(e.message || '')))) return { ok: false, message: '请求超时了：插件可能正忙或没在跑' }
+  return { ok: false, message: '连不上插件：' + (e && e.message ? e.message : e) + '（接口 ' + API + '）' }
+}
+// 审计 U-1（2026-12-02）：面板请求默认 15s 超时——插件半死时按钮不再无限转圈。
+// 慢接口（润色/试听/市场安装/浏览器安装）传 opts.timeoutMs 放宽到 60s~120s。
+const DEFAULT_TIMEOUT_MS = 15_000
+const timeoutSignal = (opts) => (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function')
+  ? AbortSignal.timeout(Math.max(1, Number(opts && opts.timeoutMs) || DEFAULT_TIMEOUT_MS))
+  : undefined
+const get = (p, opts = {}) => fetch(API + p, { cache: 'no-store', signal: timeoutSignal(opts) }).then(readJson).catch(failed)
+const post = (p, body, opts = {}) =>
+  fetch(API + p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}), signal: timeoutSignal(opts) })
     .then(readJson)
     .catch(failed)
 

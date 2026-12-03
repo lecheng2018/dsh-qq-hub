@@ -388,6 +388,11 @@ return function Panel({ settings, save, toast }) {
 ```
 
 - `call(路径, 请求体?)`：调你用 `api.route` 加的接口（不带请求体就是 GET）
+  - **权限模型（审计 S-5）**：panel.js 由 `new Function` 在面板页面里求值——与本页面
+    **同源同权限，不是沙箱**。因此内置模块的面板（无 `/ext/` 前缀）只能调用
+    `client/src/domain/panel-calls.js` 里 `BUILTIN_PANEL_CALL_PREFIXES` 登记过的路径
+    （跨路由须登记白名单并过代码审查）；扩展模块的面板带 `/ext/<id>/` 前缀，天然圈在自己的路由里。
+    路径规范化拒 `..` 穿越与协议相对写法；被拒的调用返回 `{ ok: false, message }`，面板按 `r.ok` 判即可。
 - `settings` 是当前设置，`save(patch)` 保存设置，`toast(文字)` 弹提示
   - `draftSettings` 是页面尚未保存的设置；`setSettings(patch)` 只更新当前模块的页面草稿，不立即写入。使用这两个属性可与原生表单共用底部“保存设置”、撤销和离开提醒。`settings` 与 `save` 仍保留原行为，兼容已有面板。
 - `ui` 里有：`Card` `Btn` `Switch` `Row` `Empty` `Select`；样式类名可以用面板的 `ab-input` `ab-note` `ab-muted` `ab-small` 等

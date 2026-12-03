@@ -11,8 +11,16 @@
 /** 样式元素 id（宿主里只该有一份）。 */
 export const STYLE_ID = 'qq-hub-css'
 
-/** 当前有多少个面板实例在用这张样式表。 */
-let holders = 0
+// 审计 U-3（2026-12-02）：旧实现全模块一个 holders 计数器——多文档互相顶数
+// （docA 最后一个持有者 release 时因 docB 还在计数而不摘 A 的样式，泄漏进宿主；
+// 反向也会误摘），插件升级后新旧两份 bundle 各持私有计数器、同一 <style> 账对不上。
+// 现在把引用计数挂到样式元素对象本身（每个文档各自一份元素 → 天然按文档归桶；
+// 同文档内任何模块实例 getElementById 拿到的都是同一对象 → 共账），
+// 模块级 total 仅作旧 styleHolderCount() 无参调用/排障的近似口径。
+const HOLDERS = '__qqhubStyleHolders'
+
+/** 本模块实例见过的持有者总数（近似值，仅供无参旧接口/排障）。 */
+let totalHolders = 0
 
 /**
  * 挂载样式表：没有就插一份，有但内容过期就原地改写（升级不刷新页面也能自愈）。
@@ -22,36 +30,47 @@ let holders = 0
  * @returns {Element} 页面上的那一份样式元素
  */
 export function mountStyleSheet(doc, css) {
-  holders += 1
+  totalHolders += 1
   const existing = doc.getElementById(STYLE_ID)
   if (existing) {
     if (existing.textContent !== css) existing.textContent = css
+    existing[HOLDERS] = (existing[HOLDERS] || 0) + 1
     return existing
   }
   const style = doc.createElement('style')
   style.id = STYLE_ID
   style.textContent = css
+  style[HOLDERS] = 1
   doc.head.append(style)
   return style
 }
 
 /**
- * 卸载一个持有者：最后一个卸载时才真的把样式表摘掉。
+ * 卸载一个持有者：该文档里最后一个卸载时才真的把样式表摘掉。
  *
  * @param {Document} doc 目标文档
  * @returns {boolean} 这次是否真的摘掉了样式元素
  */
 export function releaseStyleSheet(doc) {
-  holders = Math.max(0, holders - 1)
-  if (holders > 0) return false
+  totalHolders = Math.max(0, totalHolders - 1)
   const stale = doc.getElementById(STYLE_ID)
   if (!stale) return false
+  // 老数据（本模块升级前就已挂载、无计数属性）按 1 处理：这次 release 即归零。
+  const left = Math.max(0, (typeof stale[HOLDERS] === 'number' ? stale[HOLDERS] : 1) - 1)
+  stale[HOLDERS] = left
+  if (left > 0) return false
   if (typeof stale.remove === 'function') stale.remove()
   else if (stale.parentNode && typeof stale.parentNode.removeChild === 'function') stale.parentNode.removeChild(stale)
   return true
 }
 
-/** 当前持有者数量（测试与排障用）。 */
+/** 本模块见过的持有者总数（测试与排障用；跨文档近似）。 */
 export function styleHolderCount() {
-  return holders
+  return totalHolders
+}
+
+/** 指定文档样式元素的持有者数（测试用；无样式表返回 0）。 */
+export function styleHolderCountFor(doc) {
+  const el = doc && doc.getElementById(STYLE_ID)
+  return el && typeof el[HOLDERS] === 'number' ? el[HOLDERS] : 0
 }

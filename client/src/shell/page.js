@@ -49,6 +49,9 @@ function QQHubPage() {
   // 审计整改（#294 review）：服务端并发版本号走同步 ref——wizard 同一事件里连开
   // 两次 save 时，第二次不能再拿闭包里的旧 st.saveRev 撞 409。
   const saveRevRef = useRef(null)
+  // 审计 U-2（2026-12-02）：轮询请求序号——两次 /state 在途重叠时（15s 超时后重试、
+  // 慢回包），只消费最后发出的那个回包；旧回包迟到不许覆盖新状态。
+  const pollSeqRef = useRef(0)
   // 卸载标志：轮询 / 定时器回调回来时组件可能已经没了，别再 setState
   const aliveRef = useRef(true)
   const dirtyRef = useRef(false)
@@ -66,8 +69,9 @@ function QQHubPage() {
     // 发出前记下修订号：save() 会把它加一，于是「保存前发出、保存后才回来」的那一包
     // 一定对不上号、直接丢弃。否则 5 秒轮询会用旧配置把刚保存的改动静默覆盖回去。
     const rev = revRef.current
+    const seq = ++pollSeqRef.current
     const r = await get('/state')
-    if (!aliveRef.current || rev !== revRef.current) return
+    if (!aliveRef.current || rev !== revRef.current || seq !== pollSeqRef.current) return
     if (!r || r.ok === false) { setErr(r && r.message ? r.message : '读不到插件状态'); return }
     setErr('')
     if (r.saveRev !== undefined) saveRevRef.current = r.saveRev

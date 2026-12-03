@@ -197,7 +197,7 @@ function Persona({ st, draft, setDraft, toast, reload }) {
   const polishSeq = useRef(0)
   const polish = async (s) => {
     const seq = ++polishSeq.current
-    const r = await post('/persona/polish', { name: edit.name, title: s.title === null ? '' : s.title, text: s.text, others: edit.secs.filter((x) => x.k !== s.k).map((x) => (x.title === null ? '开场' : x.title)) })
+    const r = await post('/persona/polish', { name: edit.name, title: s.title === null ? '' : s.title, text: s.text, others: edit.secs.filter((x) => x.k !== s.k).map((x) => (x.title === null ? '开场' : x.title)) }, { timeoutMs: 90000 })
     if (seq !== polishSeq.current) return
     if (!r.ok) { toast(r.message || '润色没成功', 'err'); return }
     if (!s.text.trim()) { updSec(s.k, { text: r.text }); toast('写好了，不满意就接着改', 'ok'); return }

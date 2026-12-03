@@ -48,7 +48,7 @@ function Overview({ st, toast, go }) {
   const cfg = st.config
   const s = st.stats || {}
   const conn = st.onebot.state === 'connected'
-  const quick = (p, body) => async () => { const r = await post(p, body); toast(r.message || (r.ok ? '好了' : '没成功')) }
+  const quick = (p, body, reqOpts) => async () => { const r = await post(p, body, reqOpts); toast(r.message || (r.ok ? '好了' : '没成功')) }
   const sessionCount = Object.keys(st.sessions || {}).filter((k) => !k.startsWith('system:')).length
   return (
     <div className="ab-grid">
@@ -84,8 +84,8 @@ function Overview({ st, toast, go }) {
         <Card title="快捷操作" desc="实际发到 QQ（试运行时只写日志）。">
           <div className="ab-actions">
             <Btn kind="primary" onClick={quick('/test-send')}>给主人发一条自测</Btn>
-            <Btn onClick={quick('/speakup/fire')}>让她现在来找你</Btn>
-            <Btn onClick={quick('/diary/run', { visibility: 'self' })}>写一篇日记（仅自己可见）</Btn>
+            <Btn onClick={quick('/speakup/fire', {}, { timeoutMs: 60000 })}>让她现在来找你</Btn>
+            <Btn onClick={quick('/diary/run', { visibility: 'self' }, { timeoutMs: 60000 })}>写一篇日记（仅自己可见）</Btn>
           </div>
           <More label="怎么看她和谁聊了什么">
             {'点 DSH 侧栏「QQ Hub」工作区里对应的会话，可以看到她和每个人聊了什么、调了什么工具，也可以直接在会话里插话。'}

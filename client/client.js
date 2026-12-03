@@ -660,25 +660,30 @@ var theme_default = '/* QQ Hub 面板样式 —— 简约现代中性风，原�
 
 // client/src/styles/style-sheet.js
 var STYLE_ID2 = "qq-hub-css";
-var holders = 0;
+var HOLDERS = "__qqhubStyleHolders";
+var totalHolders = 0;
 function mountStyleSheet(doc, css) {
-  holders += 1;
+  totalHolders += 1;
   const existing = doc.getElementById(STYLE_ID2);
   if (existing) {
     if (existing.textContent !== css) existing.textContent = css;
+    existing[HOLDERS] = (existing[HOLDERS] || 0) + 1;
     return existing;
   }
   const style = doc.createElement("style");
   style.id = STYLE_ID2;
   style.textContent = css;
+  style[HOLDERS] = 1;
   doc.head.append(style);
   return style;
 }
 function releaseStyleSheet(doc) {
-  holders = Math.max(0, holders - 1);
-  if (holders > 0) return false;
+  totalHolders = Math.max(0, totalHolders - 1);
   const stale = doc.getElementById(STYLE_ID2);
   if (!stale) return false;
+  const left = Math.max(0, (typeof stale[HOLDERS] === "number" ? stale[HOLDERS] : 1) - 1);
+  stale[HOLDERS] = left;
+  if (left > 0) return false;
   if (typeof stale.remove === "function") stale.remove();
   else if (stale.parentNode && typeof stale.parentNode.removeChild === "function") stale.parentNode.removeChild(stale);
   return true;
@@ -1301,9 +1306,14 @@ var readJson = (r) => r.text().then((text) => {
   const snippet = String(text || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 140);
   return { ok: false, status: r.status, message: "HTTP " + r.status + "：" + (snippet || "空响应") };
 });
-var failed = (e) => ({ ok: false, message: "连不上插件：" + (e && e.message ? e.message : e) + "（接口 " + API + "）" });
-var get = (p) => fetch(API + p, { cache: "no-store" }).then(readJson).catch(failed);
-var post = (p, body) => fetch(API + p, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}) }).then(readJson).catch(failed);
+var failed = (e) => {
+  if (e && (e.name === "TimeoutError" || /timeout/i.test(String(e.message || "")))) return { ok: false, message: "请求超时了：插件可能正忙或没在跑" };
+  return { ok: false, message: "连不上插件：" + (e && e.message ? e.message : e) + "（接口 " + API + "）" };
+};
+var DEFAULT_TIMEOUT_MS = 15e3;
+var timeoutSignal = (opts) => typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(Math.max(1, Number(opts && opts.timeoutMs) || DEFAULT_TIMEOUT_MS)) : void 0;
+var get = (p, opts = {}) => fetch(API + p, { cache: "no-store", signal: timeoutSignal(opts) }).then(readJson).catch(failed);
+var post = (p, body, opts = {}) => fetch(API + p, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}), signal: timeoutSignal(opts) }).then(readJson).catch(failed);
 
 // client/src/domain/persona.js
 function planPersonaRow({ map, id, raw }) {
@@ -1401,15 +1411,15 @@ function Overview({ st, toast, go }) {
   const cfg = st.config;
   const s = st.stats || {};
   const conn = st.onebot.state === "connected";
-  const quick = (p, body) => async () => {
-    const r = await post(p, body);
+  const quick = (p, body, reqOpts) => async () => {
+    const r = await post(p, body, reqOpts);
     toast(r.message || (r.ok ? "好了" : "没成功"));
   };
   const sessionCount = Object.keys(st.sessions || {}).filter((k) => !k.startsWith("system:")).length;
   return /* @__PURE__ */ h("div", { className: "ab-grid" }, /* @__PURE__ */ h(UpdateNotes, { st, toast }), !cfg.enabled ? /* @__PURE__ */ h("div", { className: "ab-note warn" }, "总开关是关着的：她现在不会收也不会发任何 QQ 消息。准备好了就在右上角打开。") : null, cfg.enabled && cfg.dryRun ? /* @__PURE__ */ h("div", { className: "ab-note" }, "现在是试运行：她会照常思考回复，但只写进日志，不会真的发到 QQ。确认没问题后在右上角关掉「试运行」。") : null, cfg.enabled && !conn ? /* @__PURE__ */ h("div", { className: "ab-note err" }, "还没连上 QQ 网关", st.onebot.problem ? "：" + st.onebot.problem + "。" : "。看看 SnowLuma 有没有装好、启动没有。", " ", /* @__PURE__ */ h("a", { href: "#", onClick: (e) => {
     e.preventDefault();
     go("connect");
-  } }, "去连接 →")) : null, /* @__PURE__ */ h("div", { className: "ab-grid ab-g4" }, STATS.map(([label, key2, icon]) => /* @__PURE__ */ h("div", { key: label, className: "ab-card ab-stat" }, /* @__PURE__ */ h("div", { className: "ab-stat-top" }, /* @__PURE__ */ h("div", { className: "l" }, label), /* @__PURE__ */ h("span", { className: "ic", "aria-hidden": "true" }, navIcon(icon))), /* @__PURE__ */ h("div", { className: "n" }, s[key2] || 0)))), /* @__PURE__ */ h("div", { className: "ab-grid ab-g2" }, /* @__PURE__ */ h(Card, { title: "她现在" }, /* @__PURE__ */ h("div", { className: "ab-kv" }, /* @__PURE__ */ h("span", null, "表情库"), /* @__PURE__ */ h("span", null, st.stickers.count, " 张"), /* @__PURE__ */ h("span", null, "下一篇日记"), /* @__PURE__ */ h("span", null, cfg.diary.enabled ? st.diary.next || "今天写完了" : "没开"), /* @__PURE__ */ h("span", null, "人格"), /* @__PURE__ */ h("span", null, (st.personas.find((p) => p.id === cfg.persona.current) || {}).name || cfg.persona.current), /* @__PURE__ */ h("span", null, "QQ 会话"), /* @__PURE__ */ h("span", null, sessionCount, " 个 · 侧栏「QQ Hub」"))), /* @__PURE__ */ h(Card, { title: "快捷操作", desc: "实际发到 QQ（试运行时只写日志）。" }, /* @__PURE__ */ h("div", { className: "ab-actions" }, /* @__PURE__ */ h(Btn, { kind: "primary", onClick: quick("/test-send") }, "给主人发一条自测"), /* @__PURE__ */ h(Btn, { onClick: quick("/speakup/fire") }, "让她现在来找你"), /* @__PURE__ */ h(Btn, { onClick: quick("/diary/run", { visibility: "self" }) }, "写一篇日记（仅自己可见）")), /* @__PURE__ */ h(More, { label: "怎么看她和谁聊了什么" }, "点 DSH 侧栏「QQ Hub」工作区里对应的会话，可以看到她和每个人聊了什么、调了什么工具，也可以直接在会话里插话。"), /* @__PURE__ */ h("div", { className: "ab-card-foot" }, /* @__PURE__ */ h(
+  } }, "去连接 →")) : null, /* @__PURE__ */ h("div", { className: "ab-grid ab-g4" }, STATS.map(([label, key2, icon]) => /* @__PURE__ */ h("div", { key: label, className: "ab-card ab-stat" }, /* @__PURE__ */ h("div", { className: "ab-stat-top" }, /* @__PURE__ */ h("div", { className: "l" }, label), /* @__PURE__ */ h("span", { className: "ic", "aria-hidden": "true" }, navIcon(icon))), /* @__PURE__ */ h("div", { className: "n" }, s[key2] || 0)))), /* @__PURE__ */ h("div", { className: "ab-grid ab-g2" }, /* @__PURE__ */ h(Card, { title: "她现在" }, /* @__PURE__ */ h("div", { className: "ab-kv" }, /* @__PURE__ */ h("span", null, "表情库"), /* @__PURE__ */ h("span", null, st.stickers.count, " 张"), /* @__PURE__ */ h("span", null, "下一篇日记"), /* @__PURE__ */ h("span", null, cfg.diary.enabled ? st.diary.next || "今天写完了" : "没开"), /* @__PURE__ */ h("span", null, "人格"), /* @__PURE__ */ h("span", null, (st.personas.find((p) => p.id === cfg.persona.current) || {}).name || cfg.persona.current), /* @__PURE__ */ h("span", null, "QQ 会话"), /* @__PURE__ */ h("span", null, sessionCount, " 个 · 侧栏「QQ Hub」"))), /* @__PURE__ */ h(Card, { title: "快捷操作", desc: "实际发到 QQ（试运行时只写日志）。" }, /* @__PURE__ */ h("div", { className: "ab-actions" }, /* @__PURE__ */ h(Btn, { kind: "primary", onClick: quick("/test-send") }, "给主人发一条自测"), /* @__PURE__ */ h(Btn, { onClick: quick("/speakup/fire", {}, { timeoutMs: 6e4 }) }, "让她现在来找你"), /* @__PURE__ */ h(Btn, { onClick: quick("/diary/run", { visibility: "self" }, { timeoutMs: 6e4 }) }, "写一篇日记（仅自己可见）")), /* @__PURE__ */ h(More, { label: "怎么看她和谁聊了什么" }, "点 DSH 侧栏「QQ Hub」工作区里对应的会话，可以看到她和每个人聊了什么、调了什么工具，也可以直接在会话里插话。"), /* @__PURE__ */ h("div", { className: "ab-card-foot" }, /* @__PURE__ */ h(
     Btn,
     {
       small: true,
@@ -1768,7 +1778,7 @@ function Persona({ st, draft, setDraft, toast, reload }) {
   const polishSeq = useRef(0);
   const polish = async (s) => {
     const seq = ++polishSeq.current;
-    const r = await post("/persona/polish", { name: edit.name, title: s.title === null ? "" : s.title, text: s.text, others: edit.secs.filter((x) => x.k !== s.k).map((x) => x.title === null ? "开场" : x.title) });
+    const r = await post("/persona/polish", { name: edit.name, title: s.title === null ? "" : s.title, text: s.text, others: edit.secs.filter((x) => x.k !== s.k).map((x) => x.title === null ? "开场" : x.title) }, { timeoutMs: 9e4 });
     if (seq !== polishSeq.current) return;
     if (!r.ok) {
       toast(r.message || "润色没成功", "err");
@@ -2304,10 +2314,10 @@ function Browser({ draft, setDraft, toast }) {
     return () => clearInterval(t);
   }, [st?.job?.state]);
   const [vncPassword, setVncPassword] = useState("");
-  const act = async (path, body, okText) => {
+  const act = async (path, body, okText, reqOpts = {}) => {
     setBusy(true);
     try {
-      const r = await post(path, body).catch(() => ({ ok: false, message: "请求失败" }));
+      const r = await post(path, body, reqOpts).catch(() => ({ ok: false, message: "请求失败" }));
       toast(r.message || (r.ok ? okText : "没成功"), r.ok ? "ok" : "err");
       await load();
       return r;
@@ -2320,7 +2330,7 @@ function Browser({ draft, setDraft, toast }) {
     {
       st,
       busy,
-      onInstall: () => act("/browser/install", {}, "开始安装"),
+      onInstall: () => act("/browser/install", {}, "开始安装", { timeoutMs: 12e4 }),
       onRefresh: load,
       onOpen: () => act("/browser/open-folder", {}, "打开了")
     }
@@ -2531,7 +2541,7 @@ function Voice({ st, draft, setDraft, toast, reload }) {
     ])),
     ["auto", "edge"].includes(draft.voice.engine) ? /* @__PURE__ */ h(Fragment, null, !st.voice.edgeInstalled ? /* @__PURE__ */ h(Row, { label: "edge-tts", hint: "装在插件自己的 Python 环境里，不影响系统" }, /* @__PURE__ */ h(Btn, { small: true, onClick: async () => {
       toast("正在安装，可能要一两分钟…");
-      const r = await post("/voice/install");
+      const r = await post("/voice/install", {}, { timeoutMs: 12e4 });
       toast(r.message);
       reload();
     } }, "安装 edge-tts")) : null, /* @__PURE__ */ h(Row, { label: "音色" }, f.select("voice.voice", [
@@ -2576,7 +2586,7 @@ function Voice({ st, draft, setDraft, toast, reload }) {
     /* @__PURE__ */ h(Row, { label: "多短算短回复" }, f.range("voice.autoMaxChars", 10, 200, 5, (v) => v + " 字")),
     /* @__PURE__ */ h("div", { className: "ab-section-title" }, "效果试听"),
     /* @__PURE__ */ h(Row, { label: "试听", hint: "先保存设置再试听" }, /* @__PURE__ */ h("input", { className: "ab-input", value: txt, onChange: (e) => setTxt(e.target.value) }), /* @__PURE__ */ h(Btn, { small: true, onClick: async () => {
-      const r = await post("/voice/test", { text: txt });
+      const r = await post("/voice/test", { text: txt }, { timeoutMs: 6e4 });
       if (r.ok) setSrc("data:" + r.mime + ";base64," + r.data);
       else toast(r.message);
     } }, "生成"), src ? /* @__PURE__ */ h("audio", { src, controls: true, autoPlay: true, style: { height: 36, maxWidth: "100%" } }) : null)
@@ -2606,7 +2616,7 @@ function AsrStatus({ toast }) {
     load();
   } }, "下载识别模型") : null, ready ? /* @__PURE__ */ h(Btn, { small: true, onClick: async () => {
     toast("正在测试…");
-    const r = await post("/voice/asr-test", { text: "今天想吃白米饭" });
+    const r = await post("/voice/asr-test", { text: "今天想吃白米饭" }, { timeoutMs: 12e4 });
     toast(r.ok ? "念的是「" + r.said + "」，听成了「" + r.heard + "」" : r.message);
   } }, "测试一下") : null);
 }
@@ -2975,7 +2985,7 @@ function Diary({ st, draft, setDraft, toast }) {
       right: /* @__PURE__ */ h("div", { className: "ab-flex" }, data && data.next ? /* @__PURE__ */ h("span", { className: "ab-muted ab-small" }, "下一篇大约 ", data.next) : null, /* @__PURE__ */ h(Btn, { small: true, kind: "ghost", title: "刷新空间状态", onClick: load }, /* @__PURE__ */ h("svg", { width: "16", height: "16", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: "2", "aria-hidden": "true" }, /* @__PURE__ */ h("path", { d: "M20 7v5h-5M4 17v-5h5M6.1 7a7 7 0 0 1 11.6-1L20 9M4 15l2.3 3A7 7 0 0 0 17.9 17" }))), /* @__PURE__ */ h(Btn, { small: true, kind: "primary", onClick: async () => {
         toast("她在写了…");
         try {
-          const r = await post("/diary/run", {});
+          const r = await post("/diary/run", {}, { timeoutMs: 6e4 });
           toast(r.ok ? r.dryRun ? "写好了（试运行，没真发）" : "发出去了" : r.message);
         } catch (e) {
           toast(e.message);
@@ -3059,6 +3069,44 @@ function SpeakUp({ st, draft, setDraft, toast }) {
   ));
 }
 
+// client/src/domain/panel-calls.js
+function normalizePanelCall(p) {
+  const raw = String(p ?? "").trim();
+  if (!raw) return "";
+  if (raw.includes("\\")) return "";
+  if (/[\u0000-\u001f\u007f]/.test(raw)) return "";
+  if (raw.startsWith("//") || /^[a-z][a-z0-9+.-]*:/i.test(raw)) return "";
+  const path = raw.split("?")[0].split("#")[0];
+  if (!path.startsWith("/")) return "";
+  for (const seg of path.split("/")) {
+    if (seg === ".." || seg === ".") return "";
+    try {
+      const dec = decodeURIComponent(seg);
+      if (dec === ".." || dec === ".") return "";
+      if (/[\u0000-\u001f\u007f]/.test(dec)) return "";
+    } catch {
+      return "";
+    }
+  }
+  return path;
+}
+function safePanelPath(p) {
+  const raw = String(p ?? "");
+  const norm = normalizePanelCall(raw);
+  if (!norm) return "";
+  const cut = raw.search(/[?#]/);
+  return cut < 0 ? norm : norm + raw.slice(cut);
+}
+var BUILTIN_PANEL_CALL_PREFIXES = {
+  "memory-privacy": ["/memory-privacy/", "/memory/delete"],
+  "purpose": ["/purpose/"],
+  "token-billing": ["/token-usage"]
+};
+function isPanelCallAllowed(moduleId, normalizedPath) {
+  const prefixes = BUILTIN_PANEL_CALL_PREFIXES[String(moduleId || "")] || [];
+  return prefixes.some((pre) => normalizedPath === pre || normalizedPath.startsWith(pre + "/") || pre.endsWith("/") && normalizedPath.startsWith(pre));
+}
+
 // client/src/views/modules.js
 async function saveCfg(st, body, toast, reload) {
   const r = await post("/save", { ...body, rev: st && st.saveRev });
@@ -3074,7 +3122,13 @@ function LocalApi({ draft, setDraft, toast }) {
   const [st, setSt] = useState(null);
   const [busy, setBusy] = useState("");
   const [img, setImg] = useState("");
-  const load = () => get("/local/status").then(setSt);
+  const load = () => get("/local/status").then((r) => {
+    if (r && r.ok === false) {
+      toast(r.message || "本地接口状态没读到", "err");
+      return;
+    }
+    setSt(r);
+  });
   useEffect(() => {
     load();
   }, []);
@@ -3206,7 +3260,12 @@ function Market({ st, toast, reload }) {
   }, []);
   useEffect(() => {
     if (!busy) return void 0;
-    const t = setInterval(() => get("/modules/market/progress").then((r) => setProg(r.progress)).catch(() => {
+    const t = setInterval(() => get("/modules/market/progress").then((r) => {
+      if (!r || r.ok === false) {
+        toast("进度查询失败：" + (r && r.message || "未知错误"), "err");
+        return;
+      }
+      setProg(r.progress);
     }), 700);
     return () => clearInterval(t);
   }, [busy]);
@@ -3246,9 +3305,9 @@ function Market({ st, toast, reload }) {
   const install = async (e, confirmReplace = false) => {
     setBusy(e.id);
     try {
-      let r = await post("/modules/market/install", { id: e.id, confirmReplace });
+      let r = await post("/modules/market/install", { id: e.id, confirmReplace }, { timeoutMs: 12e4 });
       if (r.needConfirm && window.confirm(r.message + "\n\n装模块等于装进程内代码，确认替换内置模块？")) {
-        r = await post("/modules/market/install", { id: e.id, confirmReplace: true });
+        r = await post("/modules/market/install", { id: e.id, confirmReplace: true }, { timeoutMs: 12e4 });
       }
       toast(r.message, r.ok ? "ok" : "err");
       if (r.ok) {
@@ -3466,7 +3525,13 @@ function ExtPanel({ m, st, settings, draftSettings, setSettings, toast, reload, 
     setComp(null);
     fetch(API + "/modules/panel?id=" + encodeURIComponent(m.id) + "&t=" + Date.now(), { cache: "no-store" }).then((r) => r.ok ? r.text() : Promise.reject(new Error("读不到 panel.js"))).then((src) => {
       const base = m.builtin && m.running === "builtin" ? "" : "/ext/" + m.id;
-      const call = (p, body) => body === void 0 ? get(base + p) : post(base + p, body);
+      const call = (p, body) => {
+        const target = safePanelPath(p);
+        if (!target) return Promise.resolve({ ok: false, message: "面板请求路径不合法（只能用 / 开头的本插件接口路径）" });
+        const norm = normalizePanelCall(String(p || ""));
+        if (base === "" && !isPanelCallAllowed(m.id, norm)) return Promise.resolve({ ok: false, message: `模块 ${m.id} 的面板没有登记 ${norm} 接口白名单（跨路由需审查后加入 panel-calls.js）` });
+        return body === void 0 ? get(base + target) : post(base + target, body);
+      };
       const ui = { Card, Btn, Switch, Row, Empty, Select, Seg, Range, ListInput, NumInput };
       const C = new Function("React", "h", "ui", "call", src)(React, h, ui, call);
       if (typeof C !== "function") throw new Error("panel.js 最后要 return 一个组件（函数）");
@@ -3484,7 +3549,7 @@ function ExtPanel({ m, st, settings, draftSettings, setSettings, toast, reload, 
     toast(r.ok === false ? r.message : "保存好了", r.ok === false ? "err" : "ok");
     reload();
   };
-  return /* @__PURE__ */ h(PanelBoundary, null, /* @__PURE__ */ h(Comp, { settings, draftSettings, setSettings, save, toast, reload, draft, setDraft }));
+  return /* @__PURE__ */ h(Fragment, null, /* @__PURE__ */ h("div", { className: "ab-note" }, "⚠️ 模块面板与本页面同源同权限运行（new Function 求值，不是沙箱）；内置模块的面板请求仅能调用已登记白名单的接口。"), /* @__PURE__ */ h(PanelBoundary, null, /* @__PURE__ */ h(Comp, { settings, draftSettings, setSettings, save, toast, reload, draft, setDraft })));
 }
 function ExtPage({ st, draft, setDraft, toast, reload, mod, embedded }) {
   const m = (st.modules || []).find((x) => x.id === mod);
@@ -3580,7 +3645,7 @@ function Memory({ st, draft, setDraft, toast }) {
   if (!memOn) return /* @__PURE__ */ h("div", { className: "ab-grid" }, /* @__PURE__ */ h(ModOff, { name: "记忆" }));
   return /* @__PURE__ */ h("div", { className: "ab-grid" }, /* @__PURE__ */ h(Card, { title: "记忆概览", desc: "她记得多少、上次整理是什么时候；档案有问题会在这里冒红条。" }, /* @__PURE__ */ h("div", { className: "ab-pills", style: { marginTop: 0, marginBottom: 10 } }, /* @__PURE__ */ h("span", { className: "ab-pill" }, stats ? stats.count : "–", " 条长期记忆"), /* @__PURE__ */ h("span", { className: "ab-pill" }, stats ? stats.auto : "–", " 条来自每日整理", stats && stats.outdated ? " · 另有 " + stats.outdated + " 条已过时" : ""), /* @__PURE__ */ h("span", { className: "ab-pill" }, "上次整理：", last ? new Date(last.at).toLocaleString() : "还没整理过")), health && !health.ok ? /* @__PURE__ */ h("div", { className: "ab-note err", role: "alert" }, /* @__PURE__ */ h("b", null, "档案异常，自动整理已暂停。修复文件后点击「重新载入档案」。"), health.stateError ? /* @__PURE__ */ h("div", null, health.stateError) : null, (health.brokenScopes || []).map((item) => /* @__PURE__ */ h("div", { key: item.file }, item.file, "：", item.error))) : null, /* @__PURE__ */ h("div", { className: "ab-flex" }, /* @__PURE__ */ h(Btn, { small: true, kind: "primary", onClick: async () => {
     toast("正在整理，可能要一两分钟…");
-    const r = await post("/memory/extract", {});
+    const r = await post("/memory/extract", {}, { timeoutMs: 12e4 });
     toast(r.message, r.ok ? "ok" : "err");
     load();
     loadIns();
@@ -3670,7 +3735,7 @@ function Memory({ st, draft, setDraft, toast }) {
   })() : null, personaTab === "style" ? /* @__PURE__ */ h("div", null, /* @__PURE__ */ h(StyleEditor, { k: "self", label: "她自己养成的说法", list: styles.self || [], toast, onSaved: loadIns }), /* @__PURE__ */ h("div", { className: "ab-muted ab-small", style: { marginTop: 6 } }, "每个人的说话习惯跟着上面的「相处经验」一起显示和编辑。")) : null)), /* @__PURE__ */ h(Card, { title: "整理与检索", desc: "每天什么时候整理、每轮想起几条；向量与精排的接口配置也在这一张卡里。" }, /* @__PURE__ */ h(Row, { label: "每天自动整理两次", hint: "把聊天流水提炼成长期记忆、相处经验和说话方式；第二次只处理新增部分。" }, f.sw("memory.dailyConsolidate"), /* @__PURE__ */ h("span", { className: "ab-muted" }, "每天"), /* @__PURE__ */ h("input", { className: "ab-input sm", type: "time", value: times[0] || "", onChange: (e) => setTime(0, e.target.value) }), /* @__PURE__ */ h("span", { className: "ab-muted" }, "和"), /* @__PURE__ */ h("input", { className: "ab-input sm", type: "time", value: times[1] || "", onChange: (e) => setTime(1, e.target.value) })), /* @__PURE__ */ h(Row, { label: "每轮最多想起几条" }, f.range("memory.recallCount", 0, 12, 1, (v) => v + " 条")), /* @__PURE__ */ h(Row, { label: "语义召回（向量通道）", hint: "BM25 检不出「没有共同字词」的提问时，用 embedding 语义兜底并融合排序。" }, vec ? vec.enabled ? /* @__PURE__ */ h("span", { className: "ab-flex" }, /* @__PURE__ */ h("span", { className: "ab-small", style: { color: "var(--ab-ok)", flex: 1 } }, "● ", vec.model || "?", "（", vec.dim, " 维）· 已向量 ", vec.vectors || 0, " 条", vec.pending ? "，待补全 " + vec.pending + " 个作用域" : ""), /* @__PURE__ */ h(Btn, { small: true, disabled: !!vecBusy, onClick: async () => {
     setVecBusy(true);
     try {
-      const r = await post("/memory/vector/backfill", {});
+      const r = await post("/memory/vector/backfill", {}, { timeoutMs: 12e4 });
       toast(r.message || "存量补全完成，这次向量化 " + (r.embedded || 0) + " 条", r.ok ? "ok" : "err");
       loadVec();
     } catch (error) {
@@ -3717,7 +3782,7 @@ function ProfileRow({ p, toast, onChanged }) {
       disabled: busy,
       onClick: async () => {
         setBusy(true);
-        const r = await post("/profiles/rebuild", { qq: p.qq, scope: p.scope });
+        const r = await post("/profiles/rebuild", { qq: p.qq, scope: p.scope }, { timeoutMs: 6e4 });
         setBusy(false);
         toast(r.message, r.ok ? "ok" : "err");
         onChanged();
@@ -4677,6 +4742,7 @@ function QQHubPage() {
   const toastTimer = useRef(null);
   const revRef = useRef(0);
   const saveRevRef = useRef(null);
+  const pollSeqRef = useRef(0);
   const aliveRef = useRef(true);
   const dirtyRef = useRef(false);
   const saveRef = useRef(null);
@@ -4690,8 +4756,9 @@ function QQHubPage() {
   };
   const reload = useCallback(async () => {
     const rev = revRef.current;
+    const seq = ++pollSeqRef.current;
     const r = await get("/state");
-    if (!aliveRef.current || rev !== revRef.current) return;
+    if (!aliveRef.current || rev !== revRef.current || seq !== pollSeqRef.current) return;
     if (!r || r.ok === false) {
       setErr(r && r.message ? r.message : "读不到插件状态");
       return;
