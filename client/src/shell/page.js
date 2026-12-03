@@ -31,6 +31,7 @@ import { MultiParser } from '../views/platforms/multiparser.js'
 import { ImageGen } from '../views/imagegen.js'
 import { Logs } from '../views/logs.js'
 import { Wizard } from '../views/wizard.js'
+import { rebaseDraft } from '../domain/config-rebase.js'
 
 function QQHubPage() {
   useStyle()
@@ -45,6 +46,9 @@ function QQHubPage() {
   const toastTimer = useRef(null)
   // 配置修订号：save() 自增，轮询回包对不上就丢（防旧轮询把刚保存的配置写回去）
   const revRef = useRef(0)
+  // 审计整改（#294 review）：服务端并发版本号走同步 ref——wizard 同一事件里连开
+  // 两次 save 时，第二次不能再拿闭包里的旧 st.saveRev 撞 409。
+  const saveRevRef = useRef(null)
   // 卸载标志：轮询 / 定时器回调回来时组件可能已经没了，别再 setState
   const aliveRef = useRef(true)
   const dirtyRef = useRef(false)
@@ -66,6 +70,7 @@ function QQHubPage() {
     if (!aliveRef.current || rev !== revRef.current) return
     if (!r || r.ok === false) { setErr(r && r.message ? r.message : '读不到插件状态'); return }
     setErr('')
+    if (r.saveRev !== undefined) saveRevRef.current = r.saveRev
     // 5 秒轮询绝大多数时候内容没变：直接跳过 setSt，省掉一次全页重渲染（点按掉帧的大头之一）。
     // 序列化两次（各 ~20KB）远比重渲染整棵组件树便宜。
     const json = JSON.stringify(r)
@@ -115,12 +120,25 @@ function QQHubPage() {
   const save = async (override) => {
     const body = override || draft
     revRef.current += 1 // 让还在路上的轮询回包作废，别拿旧配置覆盖这次保存
-    // 审计 C-1：带上 /state 给的并发版本号；服务端对不上回 409 stale，
-    // 刷新拿最新基线后让用户重新确认，不再静默覆写别处刚保存的改动。
-    const r = await post('/save', { ...body, rev: st && st.saveRev })
+    // 审计 C-1 + 整改（#294 review）：并发版本号从 saveRevRef 取（wizard 同事件双 save
+    // 不再拿闭包旧值撞 409）；服务端对不上回 409 stale。
+    const r = await post('/save', { ...body, rev: saveRevRef.current })
+    if (r && typeof r.saveRev === 'number') saveRevRef.current = r.saveRev // 成功与部分成功都即时同步
     if (r && (r.code === 'stale' || r.status === 409)) {
-      toast('配置刚在别处保存过，已刷新到最新，请重新点保存', 'err')
+      // 本地有未保存改动时，不把整份旧 draft 静默留着供一键覆写新配置——
+      // 刷新到服务端最新后，只把用户真正改过的叶子字段回填（其余采纳别处刚保存的值）。
+      const staleBase = st && st.config
+      const hadLocalEdits = dirtyRef.current
+      toast('配置刚在别处保存过，已刷新并保留你改过的字段，请确认后重新保存', 'err')
       await reload()
+      if (hadLocalEdits && staleBase) {
+        const fresh = stJsonRef.current ? JSON.parse(stJsonRef.current) : null
+        const merged = rebaseDraft(staleBase, body, (fresh && fresh.config) || staleBase)
+        const mergedState = { ...(fresh || {}), config: merged }
+        stJsonRef.current = JSON.stringify(mergedState)
+        setSt(mergedState)
+        setDraft(clone(merged))
+      }
       return false
     }
     if (r.ok === false) { toast(r.message || '保存失败', 'err'); return false }

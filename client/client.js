@@ -4636,6 +4636,27 @@ function Wizard({ st, draft, setDraft, save, toast, reload, onClose }) {
   )));
 }
 
+// client/src/domain/config-rebase.js
+var isPlainObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+function rebaseDraft(oldConfig, draft, serverConfig) {
+  const out = structuredClone(serverConfig ?? {});
+  mergeUserChanges(oldConfig, draft, out);
+  return out;
+}
+function mergeUserChanges(base, mine, into) {
+  if (!mine || typeof mine !== "object") return;
+  for (const key2 of Object.keys(mine)) {
+    const before = base ? base[key2] : void 0;
+    const value = mine[key2];
+    if (JSON.stringify(before) === JSON.stringify(value)) continue;
+    if (isPlainObj(before) && isPlainObj(value) && isPlainObj(into[key2])) {
+      mergeUserChanges(before, value, into[key2]);
+    } else {
+      into[key2] = structuredClone(value);
+    }
+  }
+}
+
 // client/src/shell/page.js
 function QQHubPage() {
   useStyle();
@@ -4655,6 +4676,7 @@ function QQHubPage() {
   const rootRef = useRef(null);
   const toastTimer = useRef(null);
   const revRef = useRef(0);
+  const saveRevRef = useRef(null);
   const aliveRef = useRef(true);
   const dirtyRef = useRef(false);
   const saveRef = useRef(null);
@@ -4675,6 +4697,7 @@ function QQHubPage() {
       return;
     }
     setErr("");
+    if (r.saveRev !== void 0) saveRevRef.current = r.saveRev;
     const json = JSON.stringify(r);
     if (stJsonRef.current === json) return;
     stJsonRef.current = json;
@@ -4729,10 +4752,21 @@ function QQHubPage() {
   const save = async (override) => {
     const body2 = override || draft;
     revRef.current += 1;
-    const r = await post("/save", { ...body2, rev: st && st.saveRev });
+    const r = await post("/save", { ...body2, rev: saveRevRef.current });
+    if (r && typeof r.saveRev === "number") saveRevRef.current = r.saveRev;
     if (r && (r.code === "stale" || r.status === 409)) {
-      toast("配置刚在别处保存过，已刷新到最新，请重新点保存", "err");
+      const staleBase = st && st.config;
+      const hadLocalEdits = dirtyRef.current;
+      toast("配置刚在别处保存过，已刷新并保留你改过的字段，请确认后重新保存", "err");
       await reload();
+      if (hadLocalEdits && staleBase) {
+        const fresh = stJsonRef.current ? JSON.parse(stJsonRef.current) : null;
+        const merged = rebaseDraft(staleBase, body2, fresh && fresh.config || staleBase);
+        const mergedState = { ...fresh || {}, config: merged };
+        stJsonRef.current = JSON.stringify(mergedState);
+        setSt(mergedState);
+        setDraft(clone(merged));
+      }
       return false;
     }
     if (r.ok === false) {

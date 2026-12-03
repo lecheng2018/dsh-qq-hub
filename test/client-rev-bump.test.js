@@ -9,11 +9,13 @@ const SRC = (p) => readFileSync(new URL(p, import.meta.url), 'utf8')
 const PAGE = SRC('../client/src/shell/page.js')
 const MODULES = SRC('../client/src/views/modules.js')
 
-test('page.js：主保存带 st.saveRev，409/stale 走刷新重试而不是静默覆盖', () => {
-  assert.match(PAGE, /post\('\/save',\s*\{\s*\.\.\.body,\s*rev:\s*st\s*&&\s*st\.saveRev\s*\}\)/,
-    'save() 必须把并发版本号带上去')
+test('page.js：主保存带 saveRev 并发号，409/stale 走刷新+改动回填而不是静默覆盖', () => {
+  assert.match(PAGE, /const saveRevRef = useRef\(null\)/, '#294 整改：版本号必须有同步 ref')
+  assert.match(PAGE, /post\('\/save',\s*\{\s*\.\.\.body,\s*rev:\s*saveRevRef\.current\s*\}\)/,
+    'save() 从 ref 取并发版本号（闭包 st 过期会让同事件双 save 撞 409）')
+  assert.match(PAGE, /saveRevRef\.current = r\.saveRev/, '回包（成功/部分成功）即时同步版本号')
   assert.match(PAGE, /r\.code === 'stale' \|\| r\.status === 409/, 'stale 要有专门分支')
-  assert.match(PAGE, /st\.saveRev/, '成功回包经 setSt(r) 更新版本号')
+  assert.match(PAGE, /rebaseDraft/, 'stale 且有本地改动：合并回填而不是静默保留旧 draft')
 })
 
 test('modules.js：直连 /save 全部收口到 saveCfg（带 rev + stale 处理）', () => {

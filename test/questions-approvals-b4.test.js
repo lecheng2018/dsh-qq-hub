@@ -107,3 +107,52 @@ test('B4②：parseApprovalCommand 识别「同意并不再问」族说法', () 
   assert.deepEqual(parseApprovalCommand('同意'), { action: 'approve', id: undefined })
   assert.equal(parseApprovalCommand('拒绝并不再问'), null, '拒绝没有不再问的语义')
 })
+
+// —— 审计整改 Batch 3（#294 review）：排队条目不得提前发卡/计时 ——
+test('整改 B4：队列第 2+ 条静默排队，队头让位后才发卡计时', async () => {
+  const sent = []
+  const registry = createQuestionRegistry({
+    deliver: async (chatId, text) => { sent.push(text); return { ok: true } },
+    ownerQQ: () => '10001',
+    timeoutMs: 5000,
+    log,
+  })
+  const pA = registry.ask('private:10001', { questions: [q('a', '甲要发吗', ['发', '不发'])], agent: { session: { id: 'sq-1' } } })
+  const pB = registry.ask('private:10001', { questions: [q('b', '乙要删吗', ['删', '留'])], agent: { session: { id: 'sq-2' } } })
+  await new Promise((r) => setImmediate(r))
+  assert.equal(sent.length, 1, '只发卡给队头（旧实现第二条 ask 立刻也发一张）')
+  assert.match(sent[0], /甲/)
+
+  registry.handleReply('private:10001', '发', '10001')
+  const rA = await pA
+  assert.deepEqual(rA.answers, [{ id: 'a', selected: ['发'] }])
+  await new Promise((r) => setImmediate(r))
+  assert.ok(sent.some((t) => /乙/.test(t)), '队头让位后，第二条现在才发卡（含"乙"的卡）')
+  assert.equal(sent.filter((t) => /甲|乙/.test(t)).length, 2, '题目卡恰好各发一张，无提前发卡')
+
+  registry.handleReply('private:10001', '留', '10001')
+  const rB = await pB
+  assert.deepEqual(rB.answers, [{ id: 'b', selected: ['留'] }])
+  assert.equal(registry.pendingCount(), 0)
+})
+
+test('整改 B4：排队条目的超时从「激活时」起算，不是入队时', async () => {
+  const sent = []
+  const registry = createQuestionRegistry({
+    deliver: async (chatId, text) => { sent.push(text); return { ok: true } },
+    ownerQQ: () => '10001',
+    timeoutMs: 80,
+    log,
+  })
+  const pA = registry.ask('private:10001', { questions: [q('a', '甲', ['是'])], agent: { session: { id: 'sq-3' } } })
+  await new Promise((r) => setTimeout(r, 30))
+  const pB = registry.ask('private:10001', { questions: [q('b', '乙', ['是'])], agent: { session: { id: 'sq-4' } } })
+  const rA = await pA // A 到 80ms 超时回填
+  assert.deepEqual(rA.answers, [{ id: 'a', selected: [] }])
+  assert.equal(sent.filter((t) => /超时/.test(t)).length, 1, '只有队头超时过一次')
+  await new Promise((r) => setTimeout(r, 40))
+  assert.equal(sent.filter((t) => /超时/.test(t)).length, 1, 'B 的计时从激活起算：此刻还不该超时')
+  registry.handleReply('private:10001', '是', '10001')
+  const rB = await pB
+  assert.deepEqual(rB.answers, [{ id: 'b', selected: ['是'] }])
+})

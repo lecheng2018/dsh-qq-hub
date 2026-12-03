@@ -194,6 +194,12 @@ export function createQuestionRegistry({ deliver, ownerQQ, timeoutMs = 300_000, 
     else pending.delete(chatId)
   }
 
+  /** 审计整改（#294 review）：队头让位后激活新的队头（发卡 + 起计时）。 */
+  function activateHead(chatId) {
+    const next = queueOf(chatId)[0]
+    if (next && typeof next.activate === 'function') next.activate()
+  }
+
   /**
    * 检查指定聊天是否有挂起的提问
    */
@@ -241,6 +247,7 @@ export function createQuestionRegistry({ deliver, ownerQQ, timeoutMs = 300_000, 
           if (typeof deliver === 'function') {
             deliver(chatId, '⏰ 提问已超时（5分钟未答），已跳过本次提问继续执行。').catch(() => {})
           }
+          activateHead(chatId) // 队头超时让位，激活下一条
         }, timeoutMs)
       }
 
@@ -250,6 +257,17 @@ export function createQuestionRegistry({ deliver, ownerQQ, timeoutMs = 300_000, 
         return
       }
 
+      const activate = () => {
+        // 审计整改（#294 review）：发卡与计时绑定在「轮到队头」这一个动作上
+        arm()
+        if (typeof deliver === 'function') {
+          Promise.resolve(deliver(chatId, formatQuestionCard(questions[entry.qIdx], { index: entry.qIdx + 1, total: questions.length }))).catch((error) => {
+            log?.warn?.(`[questions] 发送提问卡片失败 (${chatId}):`, error.message)
+          })
+        }
+      }
+      entry.activate = activate
+
       // 如果外部 signal abort 了
       if (req.signal) {
         req.signal.addEventListener('abort', () => {
@@ -257,20 +275,16 @@ export function createQuestionRegistry({ deliver, ownerQQ, timeoutMs = 300_000, 
           removeEntry(chatId, entry)
           clearTimeout(entry.timer)
           reject(new Error('提问已被中止'))
+          activateHead(chatId)
         }, { once: true })
       }
 
       const arr = pending.get(chatId) || []
       arr.push(entry)
       pending.set(chatId, arr)
-      arm()
-
-      // 即刻投递第 1 题卡片
-      if (typeof deliver === 'function') {
-        Promise.resolve(deliver(chatId, formatQuestionCard(questions[0], { index: 1, total: questions.length }))).catch((error) => {
-          log?.warn?.(`[questions] 发送提问卡片失败 (${chatId}):`, error.message)
-        })
-      }
+      // 审计整改（#294 review）：排队中的第 2+ 条保持静默——不发卡、不计时；
+      // 队头让位（答完/超时/取消）时由 activateHead 激活新的队头。
+      if (arr.length === 1) activate()
     })
   }
 
@@ -306,6 +320,7 @@ export function createQuestionRegistry({ deliver, ownerQQ, timeoutMs = 300_000, 
           log?.warn?.(`[questions] 提问超时 (${chatId})`)
           entry.resolve({ answers: questions.map((qq) => entry.answers.find((a) => a.id === qq.id) || { id: qq.id, selected: [] }) })
           if (typeof deliver === 'function') deliver(chatId, '⏰ 提问已超时（5分钟未答），已跳过本次提问继续执行。').catch(() => {})
+          activateHead(chatId)
         }, timeoutMs)
         if (typeof deliver === 'function') {
           Promise.resolve(deliver(chatId, formatQuestionCard(questions[entry.qIdx], { index: entry.qIdx + 1, total: questions.length })))
@@ -318,6 +333,7 @@ export function createQuestionRegistry({ deliver, ownerQQ, timeoutMs = 300_000, 
       removeEntry(chatId, entry)
       log?.info?.(`[questions] 收到提问答案 (${chatId}):`, JSON.stringify(entry.answers))
       entry.resolve({ answers: entry.answers })
+      activateHead(chatId) // 审计整改 #294：队头答完，下一条此刻才发卡计时
 
       // 回复一条即时提示给用户
       if (typeof deliver === 'function') {
@@ -331,6 +347,7 @@ export function createQuestionRegistry({ deliver, ownerQQ, timeoutMs = 300_000, 
       removeEntry(chatId, entry)
       log?.warn?.(`[questions] 解析用户答案出错:`, error.message)
       entry.reject(error)
+      activateHead(chatId)
       return true
     }
   }
@@ -361,6 +378,7 @@ export function createQuestionRegistry({ deliver, ownerQQ, timeoutMs = 300_000, 
         clearTimeout(entry.timer)
         entry.reject(new Error(reason))
       }
+      activateHead(chatId)
     }
   }
 
