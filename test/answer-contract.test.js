@@ -68,7 +68,7 @@ test('④ 开关关掉 = 基线逐字一致（只摘掉新增契约行，别的�
 
 test('④ 关闭 answerContract 不影响身份保密与防刷屏条款', () => {
   const off = rulesText('social', { ...base, group: { answerContract: false } })
-  for (const phrase of ['【身份保密】', '我是你主人', '不报任何 QQ 号或群号', '群里比私聊更短']) {
+  for (const phrase of ['【身份保密】', '我是你主人', '不报任何 QQ 号或群号', '群里比私聊更短', '某某说过']) {
     assert.ok(off.includes(phrase), `既有防线被误删：${phrase}`)
   }
 })
