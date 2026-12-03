@@ -473,7 +473,12 @@ export function createReplyDelivery({
         const gPol = policyFor(cfg.group, cfg.group?.overrides, gid)
         const { maxReplies, maxMs } = resolveEngagedBudget(gPol)
         if (opts.topicMode === 'engaged') groups.noteEngagedReply?.(gid)
-        else if (maxReplies > 0 && maxMs > 0) groups.noteSpokeInGroup(gid, Date.now(), maxMs)
+        else if (maxReplies > 0 && maxMs > 0) {
+          groups.noteSpokeInGroup(gid, Date.now(), maxMs, {
+            entryMode: opts.topicMode || 'must',
+            partnerUids: Array.isArray(opts.partnerUids) ? opts.partnerUids : [],
+          })
+        }
       }
       const said = deliveredParts.join(' ')
       // 一条都没实发就不记流水/旁白（没发出去的话不该出现在「她说过什么」里）。

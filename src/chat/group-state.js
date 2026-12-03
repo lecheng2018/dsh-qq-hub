@@ -76,18 +76,43 @@ export function createGroupState({ storage, log } = {}) {
       if (saved.engaged && typeof saved.engaged === 'object') {
         for (const [gid, rec] of Object.entries(saved.engaged)) {
           if (rec && Number.isFinite(rec.until) && rec.until > now) {
-            engaged.set(String(gid), { until: rec.until, since: Number(rec.since) || now, replies: Number(rec.replies) || 0 })
+            const entryMode = rec.entryMode === 'must' || rec.entryMode === 'interject' ? rec.entryMode : ''
+            const partnerUids = Array.isArray(rec.partnerUids)
+              ? [...new Set(rec.partnerUids.map((u) => String(u ?? '').trim()).filter(Boolean))].slice(0, 20)
+              : []
+            engaged.set(String(gid), {
+              until: rec.until,
+              since: Number(rec.since) || now,
+              replies: Number(rec.replies) || 0,
+              ...(entryMode ? { entryMode } : {}),
+              ...(partnerUids.length ? { partnerUids } : {}),
+            })
           }
         }
       }
     } catch (error) { log?.warn?.('群刹车状态恢复失败（按空状态启动）：', error?.message || error) }
   }
 
-  const joinTopicOf = (gid, now, ttlMs = ENGAGE_MS) => {
+  const normalizeMeta = (meta) => {
+    const entryMode = meta?.entryMode === 'must' || meta?.entryMode === 'interject' ? meta.entryMode : ''
+    const partnerUids = Array.isArray(meta?.partnerUids)
+      ? [...new Set(meta.partnerUids.map((u) => String(u ?? '').trim()).filter(Boolean))].slice(0, 20)
+      : []
+    return { entryMode, partnerUids }
+  }
+
+  const joinTopicOf = (gid, now, ttlMs = ENGAGE_MS, meta = {}) => {
     const dur = Number.isFinite(Number(ttlMs)) && Number(ttlMs) > 0 ? Number(ttlMs) : ENGAGE_MS
+    const { entryMode, partnerUids } = normalizeMeta(meta)
     // 说话者走到这里 = 她「重新入场」了（摇号命中，或被人直接搭话）。
     // 硬重置窗口/入场时刻/连聊条数：继续对话的死循环由 engaged 分叉负责（见 noteEngagedReply）。
-    engaged.set(String(gid), { until: now + dur, since: now, replies: 0 })
+    engaged.set(String(gid), {
+      until: now + dur,
+      since: now,
+      replies: 0,
+      ...(entryMode ? { entryMode } : {}),
+      ...(partnerUids.length ? { partnerUids } : {}),
+    })
     scheduleSave()
   }
   const recent = (map, gid, now) => {
@@ -140,9 +165,17 @@ export function createGroupState({ storage, log } = {}) {
     engagedSince (gid) {
       return engaged.get(String(gid))?.since || 0
     },
+    /** 本场入场模式（'must' | 'interject' | ''）：用于区分被叫醒后的短窗追问。 */
+    engagedEntryMode (gid) {
+      return engaged.get(String(gid))?.entryMode || ''
+    },
+    /** 本场入场时的对话对象 QQ 号列表（被 @ / 引用 / 唤醒词触发本轮的人）。 */
+    engagedPartnerUids (gid) {
+      return engaged.get(String(gid))?.partnerUids || []
+    },
     /** 加入话题（默认 ENGAGE_MS，可传入群级 engagedMaxMs）。已在话题里则不续期（见 joinTopicOf）。 */
-    joinTopic (gid, now = Date.now(), ttlMs = ENGAGE_MS) {
-      joinTopicOf(gid, now, ttlMs)
+    joinTopic (gid, now = Date.now(), ttlMs = ENGAGE_MS, meta = {}) {
+      joinTopicOf(gid, now, ttlMs, meta)
     },
     leaveTopic (gid) {
       engaged.delete(String(gid))
@@ -152,8 +185,8 @@ export function createGroupState({ storage, log } = {}) {
      * 在群里说了话 = 重新入场（硬重置窗口/条数）。
      * 只服务 must/interject 两类发言；engaged 续聊走 noteEngagedReply，不碰这里。
      */
-    noteSpokeInGroup (gid, now = Date.now(), ttlMs = ENGAGE_MS) {
-      joinTopicOf(gid, now, ttlMs)
+    noteSpokeInGroup (gid, now = Date.now(), ttlMs = ENGAGE_MS, meta = {}) {
+      joinTopicOf(gid, now, ttlMs, meta)
     },
     /** 记一次「靠起劲状态接着说」：条数进预算，但**不**延长窗口、不重置入场时刻。 */
     noteEngagedReply (gid, now = Date.now()) {

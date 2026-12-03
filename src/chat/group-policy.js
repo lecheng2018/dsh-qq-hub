@@ -178,6 +178,9 @@ export function replyBudget(botReplyTimes, now, maxPerHour) {
   return { level, cap, rate, allowed: level >= 1 }
 }
 
+/** 被 @ / 引用 / 唤醒词叫醒后，同一对话对象无 @ 追问的短窗粘性时长（毫秒）。 */
+export const ENGAGED_FOLLOWUP_MS = 120_000
+
 /**
  * 决定这段群消息要不要回。
  * @param {object} p
@@ -185,6 +188,7 @@ export function replyBudget(botReplyTimes, now, maxPerHour) {
  * @param {boolean} p.mentioned  被 @
  * @param {boolean} p.repliedToBot  引用了机器人的消息
  * @param {boolean} [p.fromOwner]  是主人说的
+ * @param {string} [p.userId]  当前发言人 QQ 号
  * @param {string} p.text  消息正文
  * @param {number} p.now  毫秒时间戳
  * @param {number[]} p.recentTimes  本群最近消息的时间戳（毫秒）
@@ -193,6 +197,8 @@ export function replyBudget(botReplyTimes, now, maxPerHour) {
  * @param {number} [p.engagedUntil]  话题加入截止时间戳（在此之前且相关度够 = 「正聊得起劲」）
  * @param {number} [p.engagedReplies]  本次入场已经连着接了几条（engaged 预算用）
  * @param {number} [p.engagedSince]  本次入场时间戳（engaged 预算用）
+ * @param {string} [p.engagedEntryMode]  本场入场模式（'must' | 'interject' | ''）
+ * @param {string[]} [p.engagedPartnerUids]  本场入场时的对话对象 QQ 号列表
  * @param {number} p.hour  当前小时
  * @param {() => number} [p.rand]
  * @returns {{reply: boolean, mode: 'must'|'interject'|'engaged'|'none', reason: string}}
@@ -217,8 +223,24 @@ export function decideGroupReply(p) {
   const hit = (pol.wakeWords || []).find((w) => w && text.includes(w))
   if (hit) return { reply: true, mode: 'must', reason: `叫到了「${hit}」` }
   const rel = typeof p.relevance === 'number' ? p.relevance : 1
+  const minRel = Number(pol.minRelevance) || 0
+  const { maxReplies: cap, maxMs } = resolveEngagedBudget(pol)
+  const engagedActive = Boolean(cap > 0 && maxMs > 0 && p.engagedUntil && p.now < p.engagedUntil)
+  const since = Number(p.engagedSince) || 0
+  const followUpWindowMs = Math.min(maxMs, ENGAGED_FOLLOWUP_MS)
+  const uid = String(p.userId ?? '').trim()
+  const followUpSticky = Boolean(
+    engagedActive
+    && p.engagedEntryMode === 'must'
+    && uid
+    && Array.isArray(p.engagedPartnerUids)
+    && p.engagedPartnerUids.includes(uid)
+    && since > 0
+    && p.now - since < followUpWindowMs,
+  )
 
-  if (!(pol.interjectChance > 0)) return { reply: false, mode: 'none', reason: '插话关着' }
+  // interjectChance === 0 只关主动插话，不拦「刚被 @ / 引用后同一人的短窗追问」
+  if (!(pol.interjectChance > 0) && !followUpSticky) return { reply: false, mode: 'none', reason: '插话关着' }
   // 每小时发言额度（令牌桶）：插话和连聊吃**同一份**预算。
   // 以前 maxPerHour 只数 interjectTimes，而连聊既不计数也不受冷却/上限约束 ——
   // 名义 6 的群实测每小时 22.5 条（2026-11-17 模拟，24 小时三段爆发）。
@@ -228,23 +250,27 @@ export function decideGroupReply(p) {
     return { reply: false, mode: 'none', reason: `这小时说够了（额度 ${budget.level.toFixed(1)}/${budget.cap}，约 ${refill} 秒回一条），歇一会儿` }
   }
   if (inQuietHours(p.hour, pol.quietHours)) return { reply: false, mode: 'none', reason: '静默时段' }
-  const minRel = Number(pol.minRelevance) || 0
   // 已经加入了这个话题：接着聊（每段看完再回，不受冷却限制）——
-  // 但**有预算**：连聊条数与入场时长双双是硬顶，到顶就离场；
+  // 两档准入：
+  //   1. 被 @ / 引用 / 叫醒后短窗内同一人的无 @ 追问（followUpSticky）：跳过兴趣词相关度门槛；
+  //   2. 常规 engaged 续聊：需满足相关度门槛且未关闭插话。
+  // 但**都有预算**：连聊条数与入场时长双双是硬顶，到顶就离场；
   // 而且上面那道令牌桶也管着它（连聊不是免费额度）。
   // 当 engagedMaxReplies === 0 或 engagedMaxMs === 0 时直接关闭连聊通道，不进入 engaged 分支，
   // 避免打印「已连着接了 0 条」并在窗口内死锁常规插话摇号。
-  const { maxReplies: cap, maxMs } = resolveEngagedBudget(pol)
-  if (cap > 0 && maxMs > 0 && p.engagedUntil && p.now < p.engagedUntil && rel >= minRel) {
+  if (engagedActive && (followUpSticky || (pol.interjectChance > 0 && rel >= minRel))) {
     const used = Number(p.engagedReplies) || 0
     if (used >= cap) {
       return { reply: false, mode: 'none', leaveTopic: true, reason: `这个话题已连着接了 ${used} 条，先退一步（再想聊要重新摇号）` }
     }
-    const since = Number(p.engagedSince) || 0
     if (since && p.now - since >= maxMs) {
       return { reply: false, mode: 'none', leaveTopic: true, reason: '这场聊得够久了，先退出来' }
     }
-    return { reply: true, mode: 'engaged', reason: `正聊得起劲，接着说（相关度 ${rel.toFixed(2)}）` }
+    return {
+      reply: true,
+      mode: 'engaged',
+      reason: followUpSticky ? '刚被叫过，接着回同一人的追问' : `正聊得起劲，接着说（相关度 ${rel.toFixed(2)}）`,
+    }
   }
   const times = p.interjectTimes || []
   const last = times.length ? Math.max(...times) : 0
