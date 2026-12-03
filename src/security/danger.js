@@ -25,8 +25,11 @@ const DANGER_RULES = [
   { label: '改注册表关键项', re: /\breg\s+(?:add|delete)\s+(?:HKLM|HKEY_LOCAL_MACHINE)\b/i },
   { label: '直接写磁盘', re: /\bdd\s+if=/i },
   { label: '提权/改管理员组', re: /\bnet\s+(?:user\s+\S+\s+\S+\s+\/add|localgroup\s+(?:administrators|admin)\b)/i },
-  { label: '强制改系统目录权限', re: /\b(?:takeown|icacls)\s+[^\n]*(?:[a-zA-Z]:\\Windows|\/etc|\/usr|\/bin)\b/i },
+  { label: '强制改系统目录权限', re: /\b(?:takeown|icacls)\s+[^\n]*(?:[a-zA-Z]:[\\/](?:Windows|Users|Program Files|Documents and Settings)|%USERPROFILE%|%APPDATA%|%LOCALAPPDATA%|\.ssh|\.gnupg|\.aws|\.kube|\/etc|\/usr|\/bin|\/boot)\b/i },
   { label: 'chmod 根目录', re: /\bchmod\s+-R\s+777\s+\/(?:\s|$)/i },
+  // Windows 递归删目录树（审计 S-1）：del/rd 到盘符下的系统/用户树，或整棵 %PROFILE% 系变量。
+  { label: '递归删除盘符', re: /\b(?:rd|rmdir|del|erase)\s+(?:\/[a-z]+\s+)*[a-zA-Z]:[\\/](?:Windows|Users|Program Files|Documents and Settings)\b/i },
+  { label: '递归删除盘符', re: /\b(?:rd|rmdir|del|erase)\s+(?:\/[a-z]+\s+)*%USERPROFILE%(?:[\\/]|\.|$)/i },
   { label: 'pwsh 直接执行下载内容', re: /\b(?:iex|Invoke-Expression)(?:\s|$)/i },
   // 管道、重定向、解释器选项由结构检查处理，不能在拼接后的参数里扫描。
 
@@ -99,6 +102,11 @@ function shellCommands (text) {
       if (ch === "'") { quote = ''; ansi = false }
       else if (ansi && ch === '\\' && /^x[\da-f]{2}/i.test(text.slice(i + 1))) {
         word += String.fromCharCode(parseInt(text.slice(i + 2, i + 4), 16)); i += 3
+      } else if (ansi && ch === '\\' && /^0[0-7]{1,3}|[1-7][0-7]{0,2}/.test(text.slice(i + 1))) {
+        // ANSI-C 八进制转义（审计 S-1）：$'\040' 是空格、$'\162' 是 r——只解 \x 会被
+        // $'\162\155\040…' 整体绕过。裸 \0（NUL）与 \n\t 等字母转义不进这条分支。
+        const oct = /^0[0-7]{1,3}|[1-7][0-7]{0,2}/.exec(text.slice(i + 1))[0]
+        word += String.fromCharCode(parseInt(oct, 8)); i += oct.length
       } else word += ch
       continue
     }
@@ -172,12 +180,60 @@ const WRAPPER_OPTS_WITH_ARG = {
   // chrt / taskset 的 -p / -c 是「纯开关」，优先级/掩码是位置参数，由下面统一跳一个位置参数处理。
   chrt: new Set([]),
   taskset: new Set([]),
+  // 审计 S-1（2026-12-02）：附录 A 实测 flock/strace/watch/systemd-run/script/su 等
+  // 包装器全部绕过（未知前缀让 match.index===0 的规则族整体失效）。只补显式表项，
+  // 绝不做无差别「剥首词」递归——那会误报 echo rm -rf /、grep shutdown src/。
+  flock: new Set(['--timeout']),
+  strace: new Set(['-o', '--output', '-P', '--path', '-e', '--expr', '-s', '--string', '-u', '--user', '-I']),
+  ltrace: new Set(['-o', '--output', '-e', '--expr', '-l', '--library', '-n', '--name', '-p', '--pid', '-u', '--user']),
+  watch: new Set(['-n', '--interval', '--chginterval', '--exec']),
+  'systemd-run': new Set(['-p', '--property', '-u', '--unit', '-d', '--description', '--slice', '--working-directory', '--uid', '--gid', '--nice', '--setenv', '-s', '--service-type', '--timer-property', '-H', '--host', '-M', '--machine']),
+  chroot: new Set(['--userspec', '--groups']),
+  // nsenter 的 -r/--root 是「可选值」开关（-r rm …里 rm 是命令），按纯开关处理更稳。
+  nsenter: new Set(['-t', '--target', '--preserve-fds', '-N', '-S', '--setgroups']),
+  unshare: new Set(['-I', '--ipc-name', '--map-users', '--map-groups']),
+  doas: new Set(['-u', '--user', '-C', '--config', '-a', '--cmd']),
+  pkexec: new Set(['--user']),
+  fakeroot: new Set(['-s', '--save-file', '-l', '--lib', '-a', '--arch', '-L', '--locale', '-t', '--tupe']),
+  // script 的 -c 载荷由 WRAPPER_PAYLOAD_OPTS 展开；位置参数（typescript 文件名）见下。
+  script: new Set(['-E', '--log-in', '--log-out', '--log-timing']),
+  su: new Set(['-s', '--shell', '-g', '--group', '-w', '--whitelisted-env', '-P', '--context']),
+  runuser: new Set(['-u', '--user', '-g', '--group', '-G', '--supp-group', '-s', '--shell', '-P', '--context']),
+}
+
+// 「选项值是一段要执行的命令」的包装器：env -S / script -c / su -c / runuser -c / flock -c。
+// 载荷必须拆回单词重新入队继续判定（不能当带值选项一跳了之）。
+const WRAPPER_PAYLOAD_OPTS = {
+  env: new Set(['-S', '--split-string']),
+  script: new Set(['-c', '--command']),
+  su: new Set(['-c', '--command']),
+  runuser: new Set(['-c', '--command']),
+  flock: new Set(['-c', '--command']),
+}
+// su bob -c "…"：载荷选项可能排在位置参数（用户名）后面，选项循环结束后还要尾扫一次。
+const PAYLOAD_TAIL_NAMES = new Set(['script', 'su', 'runuser', 'flock'])
+// flock <file> cmd / chroot <newroot> cmd：选项之后先吃一个位置参数才是命令。
+const POSITIONAL_BEFORE_CMD = new Set(['flock', 'chroot'])
+let lastStripChain = []
+
+// shell 解释器名（审计 S-1 合并）：以前 inspectWords 里还有一份不带 /i、不含方言的
+// 内联正则，KSH/fish 直接漏。fish/mksh/yash/csh/tcsh 的 -c 都是「执行字符串」。
+const SHELL_NAME = /^(?:(?:ba|da|z|k|a|mk|ya|c|tc)?sh|fish)$/i
+
+function splitPayloadWords (payload) {
+  // 复用文件内的 shell 分词：拿到的已经是去掉引号/转义的词组
+  const parts = []
+  for (const { words: group } of shellCommands(String(payload))) parts.push(...group)
+  return parts
 }
 
 function commandWords (input) {
   // env -S 需要把 payload 拆回单词插进队列，所以这里用可重写的副本
   let words = input.slice()
   let i = 0
+  // 审计整改（#293 review）：记录本次剥掉的包装器名，供 xargs fail-closed
+  // 判断「执行链路里是否经过 xargs」（sudo xargs rm -rf 这类）。
+  lastStripChain = []
   while (i < words.length) {
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i])) { i++; continue }
     if (['if', 'then', 'elif', 'else', 'do', 'while', 'until', '!', '{'].includes(words[i])) { i++; continue }
@@ -185,33 +241,74 @@ function commandWords (input) {
     const optsWithArg = WRAPPER_OPTS_WITH_ARG[name]
     if (!optsWithArg) break
     i++
+    lastStripChain.push(name)
+    let tailPayloadApplied = false
+    let dashSeen = false
     while (i < words.length && words[i].startsWith('-')) {
       const option = words[i++]
-      if (option === '--') break
+      // '--' 之后一切皆命令本体：载荷选项不可能出现在其后再当外层载荷（#293 反误报）
+      if (option === '--') { dashSeen = true; break }
       // 单字符选项可合并写法（如 -0n5、-c0）：取首字符判断是否需要消费下一个参数。
       // 但「值已内联」的形式（-n1、-I{}、--user=root）不能再吞掉后面的词，否则会把真正的命令吃掉。
       const eq = option.indexOf('=')
       const flag = option.startsWith('--')
         ? (eq >= 0 ? option.slice(0, eq) : option)
         : option.slice(0, 2)
-      // env -S "rm -rf /" / env --split-string="rm -rf /" / env -S"rm -rf /"：
-      // 把 payload 按 shell 规则拆回单词重新入队（不能用 /\s+/ 硬拆，否则
-      // `env -S 'sh -c "rm -rf /"'` 会把引号原样留在词里，后续判定全漏）。
-      if (name === 'env' && /^(?:-S|--split-string)$/i.test(flag)) {
+      // env -S "rm -rf /" / su -c "rm -rf /" / script -c … / --command=…：
+      // 载荷选项的值是一段要执行的命令，必须拆回单词重新入队继续判定（不能用 /\s+/ 硬拆，
+      // 否则 `env -S 'sh -c "rm -rf /"'` 会把引号原样留在词里，后续判定全漏）。
+      const payloadOpts = WRAPPER_PAYLOAD_OPTS[name]
+      // 合并短开关 -qc（script）：载荷字母在集群尾段，flag 取不到时按 -c 认领。
+      const flagAlt = !option.startsWith('--') && payloadOpts && /^-[^-]*c$/.test(option) ? '-c' : flag
+      if (payloadOpts && (payloadOpts.has(flag) || payloadOpts.has(flagAlt))) {
         let payload
         if (eq >= 0) payload = option.slice(eq + 1)
-        else if (!option.startsWith('--') && option.length > 2) payload = option.slice(2) // -S"..." 紧贴值
-        else payload = words[i++]
+        else if (!option.startsWith('--')) {
+          const cut = flag === flagAlt ? flag.length : option.indexOf('c') + 1 // -c值 / -qc值 / -qc 值
+          if (option.length > cut) payload = option.slice(cut)
+        }
+        if (!payload) payload = words[i++]
         if (payload !== undefined) {
-          // 复用文件内的 shell 分词：拿到的已经是去掉引号/转义的词组
-          const parts = []
-          for (const { words: group } of shellCommands(String(payload))) parts.push(...group)
+          const parts = splitPayloadWords(payload)
           words = [...words.slice(0, i), ...parts, ...words.slice(i)]
+          tailPayloadApplied = true
         }
         continue
       }
       const inlineValue = eq >= 0 || (!option.startsWith('--') && option.length > 2)
       if (!inlineValue && (optsWithArg.has(option) || optsWithArg.has(flag))) i++
+    }
+    // su bob -c "rm -rf /"：载荷选项排在位置参数（用户名）之后，或写成合并开关（-qc）。
+    if (PAYLOAD_TAIL_NAMES.has(name) && i < words.length && !dashSeen) {
+      // 审计整改（#293 review）：尾扫要有边界——遇 '--' 即停；跳过包装器自身的一个
+      // 位置参数（su/runuser 用户名、flock 锁文件、script 输出文件）后，再遇到非选项词
+      // 就是内层命令名，它的 -c/-n 属内层语义（如 grep -c 计数），不得再当外层载荷（误报防线）。
+      const payloadOpts2 = WRAPPER_PAYLOAD_OPTS[name]
+      let positionalSkipped = false
+      for (let j = i; j < words.length; j += 1) {
+        const w = String(words[j])
+        if (w === '--') break
+        if (!w.startsWith('-')) {
+          if (!positionalSkipped) { positionalSkipped = true; continue }
+          break
+        }
+        const eqw = w.indexOf('=')
+        const flagw = w.startsWith('--')
+          ? (eqw >= 0 ? w.slice(0, eqw) : w)
+          : (/^-[^-]*c$/.test(w) ? '-c' : w.slice(0, 2))
+        if (!payloadOpts2 || !payloadOpts2.has(flagw)) continue
+        let payload
+        let consumed = 1
+        if (eqw >= 0) payload = w.slice(eqw + 1)
+        else if (!w.startsWith('--') && w.length > flagw.length) payload = w.slice(flagw.length)
+        else { payload = words[j + 1]; consumed = 2 }
+        if (payload === undefined) break
+        const parts = splitPayloadWords(payload)
+        // 载荷词组插回当前队头（跳过用户名等位置参数），外层循环从那里继续剥包装器。
+        words = [...words.slice(0, i), ...parts, ...words.slice(i, j), ...words.slice(j + consumed)]
+        tailPayloadApplied = true
+        break
+      }
     }
     // timeout [opts] <duration> <cmd...>：跳掉必选的时长位置参数
     if (name === 'timeout' && i < words.length) i++
@@ -219,6 +316,9 @@ function commandWords (input) {
     if (name === 'chrt' && i < words.length) i++
     // taskset [opts] <mask> <cmd...>：-c 是「指定 CPU」开关（taskset -c 0 中 0 是 CPU 掩码）
     if (name === 'taskset' && i < words.length) i++
+    // flock <file> <cmd…> / chroot <newroot> <cmd…>：选项后必吃一个位置参数才是命令。
+    // 载荷已插回队头时不能跳——被吃的会是载荷首词（flock -x l -c "rm -rf /"）。
+    if (POSITIONAL_BEFORE_CMD.has(name) && !tailPayloadApplied && i < words.length && !String(words[i]).startsWith('-')) i++
     // xargs [opts] <cmd...>：这里不能提前 return，否则 `xargs sudo rm -rf /` 只看到
     // `sudo ...` 就被当成一条普通命令，后续的 env/timeout 等包装器不会被继续剥离。
     // 剥掉 xargs 自身选项后让外层 while 继续处理下一层包装器即可。
@@ -235,6 +335,20 @@ function rootTarget (target) {
 function systemTarget (target) {
   if (!target || target.startsWith('-')) return false
   const normalized = path.posix.normalize(target)
+  // Windows 路径族（审计 S-1）：反斜杠在分词时对盘符路径是保留的（'C:\Users'），
+  // %VAR% 前缀形式在分词时反斜杠可能被剥掉（'%USERPROFILE%.ssh'）——都归一成正斜杠
+  // 再判，覆盖盘符根 / 系统目录 / 用户目录根 / 凭据子目录；
+  // C:\Users\bob\project\dist 这种项目子目录不算（与 posix 侧同一口径）。
+  let win = ''
+  if (/^[a-zA-Z]:/.test(target)) win = target.replace(/\\/g, '/')
+  else if (/^%[A-Za-z_]+%/.test(target)) win = `C:/${target.replace(/^%([A-Za-z_]+)%/, '$1').replace(/\\/g, '/')}`
+  if (win) {
+    if (/^[a-zA-Z]:\/?$/.test(win)) return true // 盘符根 C:\ / D:/
+    if (/^[a-zA-Z]:\/(?:windows|program files(?: \(x86\))?|documents and settings|boot|recovery)(?:\/|$)/i.test(win)) return true
+    if (/^[a-zA-Z]:\/(?:users|userprofile|appdata|localappdata|homepage)(?:\/\*?)?\/?$/i.test(win)) return true // 用户树/配置根
+    if (/^[a-zA-Z]:\/users\/[^/]+\/?$/i.test(win)) return true // 用户目录根（等价 ~）
+    if (/^[a-zA-Z]:\/(?:users\/[^/]+|userprofile|appdata|localappdata|homepage)\/?\.(?:ssh|gnupg|aws|kube)(?:\/|$)/i.test(win)) return true
+  }
   return rootTarget(target)
     || /^\/(?:etc|usr|bin|sbin|boot|lib|lib64)(?:\/|$)/.test(normalized)
     // 用户家目录根（/root、/home、/home/<user>、/Users/<user>）以及高危凭据目录（.ssh/.gnupg/.aws/.kube），
@@ -461,6 +575,35 @@ function inspectWords (input, depth) {
   if (name === 'rm' && args.some((arg) => arg === '--recursive' || (/^-[^-]+$/.test(arg) && /[rR]/.test(arg))) && args.some(systemTarget)) {
     return { label: '递归删除根目录/盘符' }
   }
+  // xargs fail-closed（审计 S-1）：目标由上一步输出/占位符供给时静态看不到参数边界，
+  // 规则与 systemTarget 都漏——被拼命令带递归删除形态就兜底拦（S5 契约：目标可见时
+  // 上面已按「递归删除根目录」拦下，这里只兜看不见目标的情况）；不带 -r/-R 的常规清理放行。
+  if ((String(input[0] || '').split('/').pop() === 'xargs' || lastStripChain.includes('xargs')) && name === 'rm'
+    && args.some((arg) => arg === '--recursive' || (/^-[^-]/.test(String(arg)) && /[rR]/.test(String(arg))))) {
+    return { label: 'xargs 拼接递归删除' }
+  }
+  // git -c 可执行配置载荷（审计 S-1）：core.pager / credential.helper（!cmd 走 shell）
+  // / *.process 这类键的值会被 git 真正执行，必须拆开继续判定；普通配置键不碰。
+  if (name === 'git') {
+    const GIT_EXEC_CONFIG = /^(?:core\.(?:pager|editor|sshCommand)|sequence\.editor|credential\.helper|(?:remote|submodule)\.[^.]+\.(?:proxy|command)|[^.]+\.[^.]+\.process)$/i
+    for (let k = 0; k < args.length; k += 1) {
+      const a = String(args[k])
+      let pair = ''
+      if ((a === '-c' || a === '--config') && args[k + 1] !== undefined) pair = String(args[k + 1])
+      else if (a.startsWith('--config=')) pair = a.slice('--config='.length)
+      else if (a.startsWith('-c') && a.length > 2 && a[2] !== '-') pair = a.slice(2)
+      else continue
+      const eqp = pair.indexOf('=')
+      if (eqp <= 0) continue
+      const key = pair.slice(0, eqp)
+      let value = pair.slice(eqp + 1)
+      if (!value) continue
+      if (value.startsWith('!')) value = value.slice(1) // credential.helper 的 !cmd 语义：过 shell
+      else if (!GIT_EXEC_CONFIG.test(key)) continue
+      const danger = inspectShell(value, depth + 1)
+      if (danger) return danger
+    }
+  }
   if (name === 'find' && args.includes('-delete')) {
     if (findPaths(args).some(systemTarget)) return { label: '递归删除根目录/系统目录' }
   }
@@ -500,9 +643,24 @@ function inspectWords (input, depth) {
   if (name === 'chmod' && args.some((arg) => arg === '--recursive' || (/^-[^-]+$/.test(arg) && arg.includes('R'))) && args.some((arg) => /^0*777$/.test(arg)) && args.some(systemTarget)) {
     return { label: '强制改系统目录权限' }
   }
-  if (/^(?:ba|da|z|k|a)?sh$/.test(name)) {
+  if (SHELL_NAME.test(name)) {
     const script = shellCommandArg(args)
     if (script !== null) return inspectShell(script, depth + 1)
+    // here-string（审计 S-1 + #293 review）：bash <<< "rm -rf /" / sh 2<<< … 字符串直接灌进
+    // 解释器，等价 -c 载荷；分词会把无空格的 <<<"…" 粘成一个词，内联形态同样要拆。
+    for (let k = 0; k < args.length; k += 1) {
+      const a = String(args[k])
+      let payload
+      if (/^\d*<<<$/.test(a)) payload = args[k + 1]
+      else {
+        const inline = /^\d*<<<(.+)$/.exec(a)
+        if (inline) payload = inline[1]
+      }
+      if (payload !== undefined && payload !== '') {
+        const danger = inspectShell(String(payload), depth + 1)
+        if (danger) return danger
+      }
+    }
   }
   if (/^(?:powershell|pwsh)(?:\.exe)?$/i.test(name)) {
     for (let i = 0; i < args.length; i++) {
@@ -555,10 +713,9 @@ function inspectWords (input, depth) {
   return null
 }
 
-const SHELL_NAME = /^(?:ba|da|z|k|a)?sh$/i
-
+// SHELL_NAME 已统一定义在 commandWords 上方（审计 S-1：并入 fish/mksh/yash/csh/tcsh + /i）。
 // 管道右侧只要是「能解释/执行文本」的程序就是执行位置（curl ... | python3 / node / pwsh）
-const PIPE_EXEC_NAME = /^(?:(?:ba|da|z|k|a)?sh|python(?:\d+(?:\.\d+)*)?(?:\.exe)?|node(?:\.exe)?|perl(?:\d+(?:\.\d+)*)?|ruby|pwsh(?:\.exe)?|powershell(?:\.exe)?|source|\.|xargs)$/i
+const PIPE_EXEC_NAME = /^(?:(?:ba|da|z|k|a|mk|ya|c|tc)?sh|fish|python(?:\d+(?:\.\d+)*)?(?:\.exe)?|node(?:\.exe)?|perl(?:\d+(?:\.\d+)*)?|ruby|pwsh(?:\.exe)?|powershell(?:\.exe)?|source|\.|xargs)$/i
 
 
 function producerRisk (input, depth) {
@@ -749,6 +906,7 @@ export function createDangerGuard ({ getConfig, deliver, chatOfSession, isQqSess
       `⚠️ 危险命令确认（${danger.label}）`,
       clip(command, 260),
       `回复「确认」执行，回复「取消」拦下；${seconds} 秒内没回也会拦下。`,
+      '（这道闸是静态检查、不是沙箱：确认前请自己再看一眼命令。）',
     ].join('\n')
     let ok = false
     try {

@@ -180,8 +180,19 @@ export function createMemoryLearning({
   function commitExtracted(x, { chatId, cfg, known, about, batch = null }) {
     const op = String(x.op || 'add')
     const target = known.get(String(x.id || '').replace(/^#/, ''))
-    if (op === 'update' && target && target.source !== 'panel') return revise(target.id, x.text, x.importance)
+    if (op === 'update' && target && target.source !== 'panel') {
+      // 审计 M-1（2026-12-02）：跨作用域禁改——群聊提炼拿得到主人的私聊相关条目，
+      // 不拦的话「群友起哄」能直接改写主人私聊记忆（outdated 分支由 supersede
+      // 内部同作用域校验兜底，update 没有那道闸，在这补）。
+      if (String(target.scope || '') !== String(scopeFromChatId(chatId) || '')) return false
+      return revise(target.id, x.text, x.importance)
+    }
     if (op === 'outdated' && target) {
+      // 审计整改（#293 review）：outdated 与 update 同口径的显式同作用域校验——
+      // 不能把兜底交给 supersede 内部的 scope 回退（scopeFromChatId 推不出时传空串，
+      // supersede 会拿 target.scope 当新事实作用域，等于放行跨域改写）。
+      const expectedScope = String(scopeFromChatId(chatId) || '')
+      if (!expectedScope || String(target.scope || '') !== expectedScope) return false
       return supersede({
         oldId: target.id,
         text: x.text,
@@ -521,6 +532,8 @@ export function createMemoryLearning({
       buildProfile, reflect, learnSelfStyle, consolidate, tick,
       extractionBatches, resolveExtractionBatch,
       dreamConsolidate,
+      // 审计 M-1：契约测试入口（archive 不向外转发，运行面不变）。
+      commitExtracted,
     },
     reload: () => { batchRecoveryError = ''; inMemoryRetry = null },
   }

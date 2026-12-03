@@ -109,6 +109,11 @@ export function createMemoryCrud({ getConfig, log, session, indexCache, derived,
     )
     const kind = rawKind || (isSubjective ? 'insight' : 'fact')
 
+    // 审计 M-1（2026-12-02）：群聊作用域的 importance 钳到 ≤0.6——群员话术/群内
+    // 自动提炼不该把条目的全局召回权重抬上去（重要性影响跨作用域排序与淘汰）。
+    const impCap = finalScope.startsWith('group:') ? 0.6 : 1
+    const clampImp = (v) => Math.min(impCap, Math.max(0, Math.min(1, Number(v) || 0.5)))
+
     const item = {
       id: randomUUID().slice(0, 8),
       text: t,
@@ -118,7 +123,7 @@ export function createMemoryCrud({ getConfig, log, session, indexCache, derived,
       about: String(about || ''),
       aboutName: String(aboutName || ''),
       tags: normalizeTags(tags),
-      importance: Math.max(0, Math.min(1, Number(importance) || 0.5)),
+      importance: clampImp(importance),
       source,
       sourceId,
       chatId,
@@ -179,7 +184,8 @@ export function createMemoryCrud({ getConfig, log, session, indexCache, derived,
       // 正文被覆盖时必须让切词缓存失效，否则下一次去重还在用旧正文的切词
       if (textReplaced) invalidateToken(dup.id)
       dup.at = Date.now()
-      dup.importance = Math.max(Number(dup.importance) || 0, Number(importance) || 0)
+      // 合并同理受群钳制（M-1）：0.99 的群消息合并进来也抬不过 0.6。
+      dup.importance = Math.min(finalScope.startsWith('group:') ? 0.6 : 1, Math.max(Number(dup.importance) || 0, Number(importance) || 0))
       if (evidence) dup.evidence = String(evidence).slice(0, 200)
       if (entity) dup.entity = String(entity).slice(0, 30)
       if (topic) dup.topic = String(topic).slice(0, 20)
@@ -274,7 +280,8 @@ export function createMemoryCrud({ getConfig, log, session, indexCache, derived,
           const nextTags = normalizeTags(tags)
           return nextTags.length ? nextTags : normalizeTags(target.tags)
         })(),
-        importance: Math.max(0, Math.min(1, Number(importance ?? target.importance ?? 0.5))),
+        // 审计 M-1：群作用域替代产生的新事实同样钳权重（与 applyAdd 同口径）。
+        importance: Math.min(String(finalScope).startsWith('group:') ? 0.6 : 1, Math.max(0, Math.min(1, Number(importance ?? target.importance ?? 0.5)))),
         source,
         sourceId,
         chatId: chatId || target.chatId || '',
@@ -381,10 +388,15 @@ export function createMemoryCrud({ getConfig, log, session, indexCache, derived,
     return mutate((s, abort) => {
       const m = s.items.find((x) => x.id === id)
       if (!m || !t) return abort(false)
+      // 审计 M-1（2026-12-02）：手工固定的条目不允许被自动/工具修订悄悄改写。
+      // 必须返回 boolean false——commitExtracted 等调用方按真值记账，返回对象会误判成功。
+      if (m.pinned) return abort(false)
       m.history = [...(m.history || []), { text: m.text, at: m.at }].slice(-3)
       m.text = t
       m.at = Date.now()
-      m.importance = Math.max(Number(m.importance) || 0, Number(importance) || 0)
+      // 群作用域的重要性抬权钳制（同 applyAdd 的 M-1 口径）。
+      const cap = String(m.scope || '').startsWith('group:') ? 0.6 : 1
+      m.importance = Math.min(cap, Math.max(Number(m.importance) || 0, Number(importance) || 0))
       invalidateToken(id)
       staleProfilesIn(s, String(m.about || ''), String(m.scope || ''))
       s.rev = (s.rev || 0) + 1
