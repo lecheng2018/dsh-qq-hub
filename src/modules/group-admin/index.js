@@ -86,7 +86,7 @@ export default {
         return { groupId: gid, name: await hub.groupName(String(gid)), role, label: role ? groupRoles.label(role) : '查不到（她在群里吗？）', canManage: groupRoles.canManage(role) }
       }))
       return { ok: true, list }
-    })
+    }, { sideEffect: false })
     return {}
   },
 }
