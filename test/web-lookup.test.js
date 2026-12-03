@@ -182,7 +182,7 @@ test('③ maxResults=8 与当前会话 llmProvider 一起透传给底座', async
   assert.equal(seen[0].args.maxResults, 8)
   assert.equal(seen[0].args.llmProvider, 'qwen')
   assert.equal(seen[0].hasSignal, true, '必须带 AbortSignal 进底座')
-  assert.match(m.tool.parameters?.properties?.query?.description || '', /不要把整段群聊流水贴进来[\s\S]*不要硬写具体月份/, 'query 参数提示应防写死当前月份导致漏掉近期发布')
+  assert.match(m.tool.parameters?.properties?.query?.description || '', /年份必须看消息「【现在】」里的公历年份[\s\S]*纯英文关键词/, 'query 参数提示应防猜去年与中文搜全球科技问题')
 })
 
 // ---------- ⑤ 降级 ----------
@@ -290,6 +290,9 @@ test('⑧ 兼容旧形状：裸数组与 results/items/data 仍然认', () => {
   }
   // 没有 sources 也没有列表 → 如实说没查到
   assert.match(fenceLookupResultsSafe({ truncated: false }), /没有拿到带可核验链接的来源|没查到/)
+  // Note: enginesUsed 诊断信息不能混进检索概览
+  const diag = fenceLookupResultsSafe({ content: 'Note: enginesUsed: [bing, anysearch]', sources: [one], truncated: false })
+  assert.equal(diag.includes('enginesUsed'), false, '引擎诊断备注不能占检索概览')
 })
 
 function fenceLookupResultsSafe(x) { return fenceLookupResults(x) }

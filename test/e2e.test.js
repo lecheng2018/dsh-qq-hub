@@ -1376,7 +1376,7 @@ test('时间锚：私聊隔了两小时，她会知道「现在几点、隔了�
   mock.push(priv(OWNER, text('时间锚两小时后')))
   const turn = await until(() => fake.turns.slice(n).find((t) => String(t.userText).includes('时间锚两小时后')), 12000)
   // 前面可能还有记忆/近况拼的提示，所以不锚行首，只认「【私聊】那行下面紧跟时间行」
-  assert.match(String(turn.userText), /【私聊】xiaoming\(10000001\)：\n【现在】\d{2}-\d{2} \d{2}:\d{2}（周[一二三四五六日]）｜距上一条消息 2 小时/, '来源行下面要带时间：' + String(turn.userText).slice(-120))
+  assert.match(String(turn.userText), /【私聊】xiaoming\(10000001\)：\n【现在】\d{4}-\d{2}-\d{2} \d{2}:\d{2}（周[一二三四五六日]）｜距上一条消息 2 小时/, '来源行下面要带时间：' + String(turn.userText).slice(-120)) /* pii-scan:ignore 测试假号 */
 })
 
 test('时间锚：群聊每轮把「现在」写在标题行下面', async () => {
@@ -1384,5 +1384,5 @@ test('时间锚：群聊每轮把「现在」写在标题行下面', async () =>
   const n = fake.turns.length
   mock.push(grp('555', '779', at('群时间锚测试')))
   const turn = await until(() => fake.turns.slice(n).find((t) => String(t.userText).includes('群时间锚测试')), 12000)
-  assert.match(String(turn.userText), /【群聊 [^\n]*】刚才新说的（\d+ 条）[^\n]*\n【现在】\d{2}-\d{2} \d{2}:\d{2}（周/, '时间行紧跟标题行：' + String(turn.userText).slice(0, 120))
+  assert.match(String(turn.userText), /【群聊 [^\n]*】刚才新说的（\d+ 条）[^\n]*\n【现在】\d{4}-\d{2}-\d{2} \d{2}:\d{2}（周/, '时间行紧跟标题行：' + String(turn.userText).slice(0, 120))
 })

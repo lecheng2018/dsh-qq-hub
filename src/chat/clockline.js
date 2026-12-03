@@ -14,10 +14,10 @@ const WEEK = ['周日', '周一', '周二', '周三', '周四', '周五', '周�
 
 const pad = (n) => String(n).padStart(2, '0')
 
-/** 11-05 22:03（周三） */
+/** 2026-11-05 22:03（周四） */
 export function stamp (ms) {
   const d = new Date(Number(ms) || Date.now())
-  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}（${WEEK[d.getDay()]}）`
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}（${WEEK[d.getDay()]}）`
 }
 
 /** 2 小时 7 分钟 / 8 分钟 / 3 天 2 小时 */
