@@ -74,6 +74,17 @@ function Group({ draft, setDraft }) {
         <Row label="回复失败群内提醒" hint="报错或网络断开没回出来时在群里说一声，关则默默吞掉">{f.sw('group.failNotice')}</Row>
         <Row label="被禁言自动暂停" hint="被群管理员禁言时暂停往这个群发消息直到解禁">{f.sw('group.muteDetect')}</Row>
 
+        <div className="ab-section-title">联网问答（只读）</div>
+        <Row label="允许她联网查证" hint="群里有人认真问价格、新闻、版本、比分这类问题时，她可以先查一次再答；查不到就直说不知道，只按带来源的结果说。默认关。">{f.sw('group.webQa.enabled')}</Row>
+        {draft.group && draft.group.webQa && draft.group.webQa.enabled ? (
+          <Fragment>
+            <Row label="每个群每小时最多查" hint="只读检索的次数上限；一轮对话里她最多查一次，超了就用手上的信息说"
+            >{f.num('group.webQa.perHour', { min: 0, max: 60, fallback: 6 })}<span className="ab-muted">次</span></Row>
+            <Row label="单次检索最多等多久" hint="超过这个时间没结果就放弃，不会拖住整轮回复">{f.num('group.webQa.timeoutMs', { min: 3, max: 60, scale: 1000, fallback: 15 })}<span className="ab-muted">秒</span></Row>
+          </Fragment>
+        ) : null}
+        <div className="ab-muted ab-small">说明：这个能力走 DSH 宿主的联网检索服务，本机没配检索源时她会直接说查不了，不会瞎编；也不会去打开谁发在群里的链接。</div>
+
         <div className="ab-section-title">群内身份口径</div>
         <Row label="群里不提「主人」" hint="打开后：群聊上下文、引用转述、群管提示都不写「主人」，按普通群友口径来，省得她在群里顺口说漏。防冒充条款和群管权限校验一个字不松，私聊不受影响。">{f.sw('group.ownerNeutralInGroup')}</Row>
 

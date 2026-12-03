@@ -31,7 +31,10 @@ export function parseReply(text, rules = {}) {
   // 最后的 restore 在返回前统一做（stripMarkdown 内部自己也 mask，二者互不干扰）。
   const codeGuard = protectCode(raw)
   raw = codeGuard.text
-  const hardLimit = Math.max(1, Math.round(Number(rules.maxBubbles) || MAX_BUBBLES))
+  // M3：群聊路径把 maxBubbles 抬到 MAX_SAFE_INTEGER 交给投递层合并，长文分页需要一个
+  // **真实**页数上限，否则 forceReport 会切出几十页再被合并压成一坨。调用方可传
+  // rules.reportHardLimit（reply-delivery 按群气泡上限传入）；没传就沿用 maxBubbles。
+  const hardLimit = Math.max(1, Math.round(Number(rules.reportHardLimit ?? rules.maxBubbles) || MAX_BUBBLES))
   // 她自己用 ||| 划出来的气泡数：这是**硬边界**，场景软顶（四态收尾礼让、群聊紧缩）只能压
   // 「自动切出来」的气泡，不能把她的边界粘回去。真机 2026-11-24 08:16：对方回短句 → 趋势
   // 向下 → 礼让 maxBubbles=1 → 她写的三条被 capBubbles 合成一条带换行的长消息，QQ 上看起来

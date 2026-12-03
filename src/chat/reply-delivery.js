@@ -204,7 +204,15 @@ export function createReplyDelivery({
       const soft = Math.max(1, Number(closurePlan.maxBubbles))
       rules.softMaxBubbles = Math.min(Number(rules.maxBubbles) || soft, soft)
     }
-    const parseRules = inGroup ? { ...rules, maxBubbles: Number.MAX_SAFE_INTEGER } : rules
+    // M2：长回答放宽到 qaGroupMaxBubbles，但**永远不超过面板硬顶** reply.maxBubbles
+    // （主人手动设 2 就还是 2）。非长回答时 baseGroupCap=3，与旧公式逐字等价。
+    // 位置在 parseRules 之前：群内 maxBubbles 被抬到 MAX_SAFE_INTEGER 交给合并阶段收，
+    // 长文分页（M3 的 forceReport）要用这个真实上限当页数顶。
+    const baseGroupCap = longAnswer ? (Number(cfg.reply?.qaGroupMaxBubbles) || 4) : 3
+    const groupLimit = Math.max(1, Math.min(baseGroupCap, Number(rules.maxBubbles) || baseGroupCap))
+    // M3：群内报告分页的页数上限 = 上面算出的气泡上限（旧写法会跟着 MAX_SAFE_INTEGER
+    // 切出几十页，再被投递层合并压成带空格的一坨）。
+    const parseRules = inGroup ? { ...rules, maxBubbles: Number.MAX_SAFE_INTEGER, reportHardLimit: groupLimit } : rules
     const r = parseReply(text, parseRules)
     // 对方没劲了（yielding）时不追问：把文字气泡末尾的问号改成句号，不删内容。
     if (closureActive && !inGroup && closurePlan.allowQuestion === false && Array.isArray(r.items)) {
@@ -233,10 +241,6 @@ export function createReplyDelivery({
       if (all.length <= cfg.voice.autoMaxChars && random() < cfg.voice.autoChance) items = [{ kind: 'voice', value: all }]
     }
 
-    // M2：长回答放宽到 qaGroupMaxBubbles，但**永远不超过面板硬顶** reply.maxBubbles
-    // （主人手动设 2 就还是 2）。非长回答时 baseGroupCap=3，与旧公式逐字等价。
-    const baseGroupCap = longAnswer ? (Number(cfg.reply?.qaGroupMaxBubbles) || 4) : 3
-    const groupLimit = Math.max(1, Math.min(baseGroupCap, Number(rules.maxBubbles) || baseGroupCap))
     let needsGroupPacking = false
     if (inGroup && items.length > groupLimit) {
       const nonText = items.filter((i) => i.kind !== 'text' && i.kind !== 'voice')
