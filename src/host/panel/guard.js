@@ -34,6 +34,7 @@
 // fail-closed：缺头/解析失败/配置非法一律拒绝或回默认值；每个请求现读 config（热生效）。
 
 import net from 'node:net'
+import os from 'node:os'
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '::ffff:127.0.0.1'])
 const MUTATING = new Set(['POST', 'PUT', 'DELETE', 'PATCH'])
@@ -43,7 +44,13 @@ const DEFAULT_PREFIX = '/qq-hub/api'
 // 副作用路径全集（相对前缀的子路径；逐个处理器按「写持久状态 / 对外发消息 / 启停或派生进程 /
 // 删数据 / 真执行代码或触发外部计费调用」判定，只读处理器不收）。
 // 行号 = 注册处（routes-*.js），注释 = 副作用依据。
-const SIDE_EFFECT_PATHS = new Set([
+// 副作用路径全集（相对前缀的子路径；逐个处理器按「写持久状态 / 对外发消息 / 启停或派生进程 /
+// 删数据 / 真执行代码或触发外部计费调用」判定，只读处理器不收）。
+// 行号 = 注册处（routes-*.js），注释 = 副作用依据。
+// 过渡期（审计 S-3）：外部/商店模块尚未显式声明 sideEffect 时沿用旧清单兜底——
+// 既不让第三方模块因升级即 405，也不让已知写接口因「没声明」漏保护；
+// 面板精确路由改用 READ_ONLY_PATHS 白名单后，本清单不再参与其判定。
+const MODULE_LEGACY_SIDE_EFFECTS = new Set([
   // routes-config.js
   '/save',                 // :70 setConfig + 网关重启 + 会话重置 + SnowLuma 改密
   '/sessions/reset',       // :119 hub.resetSessions 归档全部会话
@@ -162,6 +169,34 @@ const SIDE_EFFECT_PATHS = new Set([
   '/qzone/social/run',
 ])
 
+// 审计 S-3（2026-12-02）：副作用防护从「黑名单」翻转为「白名单」——
+// 旧 SIDE_EFFECT_PATHS 要逐条记住每个写接口，新加的接口漏登记就是跨站 GET 直触的洞
+// （S04 两轮补齐 60+ 条正是这个机制的失败证据）。现在面板精确路由默认按副作用处理，
+// 只读接口必须显式登记在下面这份名单（来源：面板 client 的 get(...) 调用面逐个核对）。
+// 模块路由（api.route / /ext/*）另走过渡口径：显式声明优先，未声明暂不拦 GET
+// （防第三方/商店模块升级即 405），但每次请求留 debug 告警催声明。
+export const READ_ONLY_PATHS = new Set([
+  // 核心面板
+  '/state', '/logs', '/models', '/changelog', '/commands', '/update/check',
+  '/personas', '/persona/get', '/persona/audit',
+  '/profiles', '/insights', '/memories', '/memory/recalls', '/memory/vector',
+  '/panel/chats', '/groups/roles', '/stickers', '/avatar', // /avatar：<img src> 浏览器直取头像（只读）
+  '/onebot/test', // 网关连通性探测（只读，无持久状态）
+  '/snowluma/agreements', '/snowluma/login-check', '/snowluma/processes',
+  '/local/status', '/browser/status', '/voice/asr-status',
+  '/snowluma/password', '/bridge/token', '/bridge/examples', // 只回 configured/示例文本（敏感接口不泄明文，测试锁定）
+  '/workspaces/list', '/panel/purpose/status', '/panel/purpose/preview',
+  '/open/info', '/open/events', // 开放接口的只读面（send/think/call 仍是 POST-only；鉴权在前）
+  '/diary/friends', '/diary/history',
+  // 模块面板的只读态（精确路径核对自 client 的 get(...) 调用）
+  '/modules', '/modules/market', '/modules/market/progress', '/modules/prompt', '/modules/panel', '/modules/tools',
+  '/bili/state', '/bili/account', '/bili/shots',
+  '/douyin/state', '/douyin/account', '/douyin/login/status',
+  '/heybox/state', '/heybox/account', '/heybox/topics',
+  '/image/codex/status', '/image/codex/login/status', '/image/gallery',
+  '/multi-parser/status', '/qzone/social/state',
+])
+
 /** 从 Host 头里剥出主机名（处理 '127.0.0.1:8080' 与 '[::1]:8080' 两种形态）。 */
 export function hostNameOf(hostHeader) {
   const raw = String(hostHeader ?? '').trim().toLowerCase()
@@ -182,18 +217,66 @@ function subPath(req, prefix) {
   return p.startsWith('/') ? p : ''
 }
 
-export function createPanelGuard({ getConfig, log, prefix = DEFAULT_PREFIX, isAuthorized }) {
+export function createPanelGuard({ getConfig, log, prefix = DEFAULT_PREFIX, isAuthorized, networkInterfaces }) {
   const debug = (msg) => { try { log?.debug?.(msg) } catch {} }
+
+  // 审计 S-4（2026-12-02）：Host 校验去掉「IP 字面量一律放行」——那是无条件洞开
+  // （rebinding 到任意公网/路由 IP 也过）。收紧为：回环 + 本机网卡 IP 恒放行；
+  // 其余局域网 IP 字面量由 config.security.panel.allowLanIps（默认 true，不打扰老部署）
+  // 决定；关掉后非本机 IP 想访问面板，必须把域名/IP 显式登记进 allowedHosts。
+  const getNetIfaces = networkInterfaces || (() => { try { return os.networkInterfaces() } catch { return {} } })
+  const isLoopbackIp = (ip) => /^127\./.test(ip) || ip === '::1' || /^::ffff:127\./i.test(ip)
+  // #296 整改：v4-mapped（::ffff:a.b.c.d）与 IPv6 zone 后缀（fe80::1%eth0）归一
+  const canonIp = (ip) => {
+    const bare = String(ip).split('%')[0].toLowerCase()
+    const mapped = /^::ffff:([0-9.]+)$/.exec(bare)
+    return mapped ? mapped[1] : bare
+  }
+  // 审计整改（#296 review）：allowLanIps 的语义是「局域网段字面量」而非「任意 IP」。
+  // 私网/链路本地/ULA 判定；CGNAT 100.64.0.0/10（运营商级 NAT，家用 Tailscale 段常见）
+  // 归入局域网一并放行，明确列在此处便于收紧时一眼看到。
+  const isLanIp = (ipRaw) => {
+    const ip = canonIp(ipRaw)
+    if (net.isIP(ip) === 4) {
+      const o = ip.split('.').map(Number)
+      if (o[0] === 10) return true
+      if (o[0] === 172 && o[1] >= 16 && o[1] <= 31) return true
+      if (o[0] === 192 && o[1] === 168) return true
+      if (o[0] === 169 && o[1] === 254) return true // 链路本地
+      if (o[0] === 100 && o[1] >= 64 && o[1] <= 127) return true // CGNAT（见上注释）
+      return false
+    }
+    if (net.isIP(ip) === 6) {
+      if (ip === '::' || ip.startsWith('fe80:') || /^f[cd][0-9a-f]{2}:/.test(ip)) return true // link-local / ULA fc00::/7
+      return false
+    }
+    return false
+  }
+  function localIpSet() {
+    const set = new Set()
+    try {
+      for (const list of Object.values(getNetIfaces() || {})) {
+        for (const a of list || []) if (a && a.address) set.add(canonIp(a.address))
+      }
+    } catch { /* 拿不到网卡就只认回环（fail-closed） */ }
+    return set
+  }
 
   function hostAllowed(hostHeader) {
     const name = hostNameOf(hostHeader)
     if (!name) return false // 无 Host：可疑，拒绝
     if (LOCAL_HOSTS.has(name)) return true
-    if (net.isIP(name)) return true // IP 字面量：局域网/回环直访
-    const extra = (getConfig()?.security?.panel?.allowedHosts || [])
-      .map((s) => hostNameOf(String(s)))
-      .filter(Boolean)
-    return extra.includes(name)
+    const cfgPanel = getConfig()?.security?.panel || {}
+    const extra = (cfgPanel.allowedHosts || []).map((s) => hostNameOf(String(s))).filter(Boolean)
+    if (extra.includes(name)) return true
+    if (net.isIP(name)) {
+      const ip = canonIp(name)
+      if (isLoopbackIp(ip) || localIpSet().has(ip)) return true
+      // #296 整改：默认只放行局域网段——公网 IP 字面量（如 8.8.8.8）即便 allowLanIps
+      // 开着也必须 403，想访问面板请显式登记进 allowedHosts。
+      return cfgPanel.allowLanIps !== false && isLanIp(ip)
+    }
+    return false
   }
 
   /**
@@ -227,13 +310,6 @@ export function createPanelGuard({ getConfig, log, prefix = DEFAULT_PREFIX, isAu
       debug(`面板 CSRF 拒绝：Sec-Fetch-Site=${String(h['sec-fetch-site'] || '')} 且无 Origin`)
       return { ok: false, code: 403, message: '跨站请求被拒绝（CSRF 防护）' }
     }
-    // 4. 副作用路径只认提交方法：GET/HEAD/OPTIONS/TRACE 等非提交方法一律 405，不进 handler
-    //    （挡掉不带 Origin 的 <img>/顶层链接/prefetch 式触发；面板前端对这些全部用 POST）
-    const isSideEffect = registeredSideEffect === true || (registeredSideEffect !== false && SIDE_EFFECT_PATHS.has(path))
-    if (!MUTATING.has(method) && isSideEffect) {
-      debug(`面板副作用路径拒 GET 类方法：${method} ${path}`)
-      return { ok: false, code: 405, message: `这个接口有副作用，不接受 ${method} 触发（请通过面板按钮以 POST 调用）` }
-    }
     // 仅开放 HTTP API 要求联动密钥；插件面板沿用宿主的访问控制。
     if ((path === '/open' || path.startsWith('/open/')) && isAuthorized && !isAuthorized(req)) {
       debug(`开放接口鉴权失败：${method} ${path}`)
@@ -242,6 +318,22 @@ export function createPanelGuard({ getConfig, log, prefix = DEFAULT_PREFIX, isAu
     if (path === '/bridge/token/reset') {
       debug('面板联动密钥禁止通过 API 重置')
       return { ok: false, code: 403, message: '联动密钥不能通过面板 API 重置，请在本机配置文件中修改' }
+    }
+    // 4. 副作用路径只认提交方法：GET/HEAD/OPTIONS/TRACE 等非提交方法一律 405，不进 handler
+    //    （挡掉不带 Origin 的 <img>/顶层链接/prefetch 式触发；面板前端对这些全部用 POST）
+    // 白名单口径（S-3）：显式 sideEffect:false / method:'GET' 才认只读；面板精确路由
+    // 未声明时默认副作用；模块路由未声明走过渡放行（防第三方模块升级即 405），
+    // 但留告警催声明。
+    let isSideEffect
+    if (registeredSideEffect === false) isSideEffect = false
+    else if (registeredSideEffect === true) isSideEffect = true
+    else if (isModuleRoute || path.startsWith('/ext/')) {
+      debug(`过渡期提醒：模块路由未显式声明 sideEffect，暂按旧清单兜底（未来版本未声明一律按副作用）：${method} ${path}`)
+      isSideEffect = MODULE_LEGACY_SIDE_EFFECTS.has(path)
+    } else isSideEffect = !READ_ONLY_PATHS.has(path)
+    if (!MUTATING.has(method) && isSideEffect) {
+      debug(`面板副作用路径拒 GET 类方法：${method} ${path}`)
+      return { ok: false, code: 405, message: `这个接口有副作用，不接受 ${method} 触发（请通过面板按钮以 POST 调用）` }
     }
     return { ok: true }
   }

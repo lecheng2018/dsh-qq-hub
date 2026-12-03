@@ -144,50 +144,50 @@ export default {
       ]
     })
 
-    api.route('/memories', async (req) => ({ ok: true, items: memory.list(http.query(req).q || '').slice(0, 300), stats: memory.stats(), health: memory.health() }))
+    api.route('/memories', async (req) => ({ ok: true, items: memory.list(http.query(req).q || '').slice(0, 300), stats: memory.stats(), health: memory.health() }), { sideEffect: false })
     api.route('/memory/reload', async (req) => {
       if (req.method !== 'POST') return { ok: false, message: '请使用 POST 重新载入档案' }
       return memory.reload()
-    })
-    api.route('/memory/batches', async () => ({ ok: true, batches: memory.extractionBatches() }))
+    }, { sideEffect: true })
+    api.route('/memory/batches', async () => ({ ok: true, batches: memory.extractionBatches() }), { sideEffect: false })
     api.route('/memory/batches/resolve', async (req) => {
       if (req.method !== 'POST') return { ok: false, message: '请使用 POST 恢复提炼批次' }
       const b = await http.body(req)
       return memory.resolveExtractionBatch(String(b.id || ''), String(b.action || ''))
-    })
+    }, { sideEffect: true })
     api.route('/memory/add', async (req) => {
       const b = await http.body(req)
       return memory.add({ text: b.text, aboutName: b.aboutName || '', about: b.about || '', importance: b.importance ?? 0.6, tags: b.tags || [], source: 'panel' })
-    })
+    }, { sideEffect: true })
     api.route('/memory/update', async (req) => {
       const b = await http.body(req)
       return memory.update(b.id, b)
-    })
+    }, { sideEffect: true })
     api.route('/memory/delete', async (req) => {
       const b = await http.body(req)
       return memory.remove(b.id)
-    })
+    }, { sideEffect: true })
     // 主人换号迁移：旧号名下的私聊记忆整体搬到新号（scope/about 一起改）
     api.route('/memory/reassign-owner', async (req) => {
       const b = await http.body(req)
       return memory.reassignOwner(b.from, b.to)
-    })
-    api.route('/insights', async () => ({ ok: true, items: memory.insights(), styles: memory.styles() }))
-    api.route('/memory/recalls', async () => ({ ok: true, list: memory.recalls() }))
+    }, { sideEffect: true })
+    api.route('/insights', async () => ({ ok: true, items: memory.insights(), styles: memory.styles() }), { sideEffect: false })
+    api.route('/memory/recalls', async () => ({ ok: true, list: memory.recalls() }), { sideEffect: false })
     // 向量通道（1.4.4）：状态 + 手动补全。补全只 embed 缺失/文本变更的条目；要全量重建先删各作用域的 vectors.bin。
-    api.route('/memory/vector', async () => ({ ok: true, status: (typeof memory.vectorStatus === 'function' ? memory.vectorStatus() : { enabled: false }), rerank: (typeof memory.rerankStatus === 'function' ? memory.rerankStatus() : { enabled: false }) }))
+    api.route('/memory/vector', async () => ({ ok: true, status: (typeof memory.vectorStatus === 'function' ? memory.vectorStatus() : { enabled: false }), rerank: (typeof memory.rerankStatus === 'function' ? memory.rerankStatus() : { enabled: false }) }), { sideEffect: false })
     api.route('/memory/vector/backfill', async (req) => {
       if (req.method !== 'POST') return { ok: false, message: '请使用 POST 补全向量' }
       if (!memory.vectorEnabled?.()) return { ok: false, message: '向量通道未启用：在面板「记忆」页的记忆模块设置里开启，或配置 memory.embeddings' }
       return memory.vectorBackfill(memory.list(''))
-    })
-    api.route('/memory/restore', async (req) => memory.restore((await http.body(req)).id))
-    api.route('/profiles', async () => ({ ok: true, list: memory.profiles() }))
+    }, { sideEffect: true })
+    api.route('/memory/restore', async (req) => memory.restore((await http.body(req)).id), { sideEffect: true })
+    api.route('/profiles', async () => ({ ok: true, list: memory.profiles() }), { sideEffect: false })
     api.route('/profiles/save', async (req) => {
       const b = await http.body(req)
       memory.setProfile(String(b.qq || ''), String(b.text || ''), '', String(b.scope || ''))
       return { ok: true, message: b.text ? '小档案已保存' : '小档案已清空' }
-    })
+    }, { sideEffect: true })
     api.route('/profiles/rebuild', async (req) => {
       const b = await http.body(req)
       try {
@@ -195,7 +195,7 @@ export default {
       } catch (error) {
         return { ok: false, message: error.message }
       }
-    })
+    }, { sideEffect: true })
     api.route('/memory/import', async (req) => {
       const b = await http.body(req)
       try { return { ok: true, list: await memory.importCandidates(String(b.text || '').slice(0, 30000)) } } catch (error) { return { ok: false, message: error.message, list: [] } }
@@ -204,33 +204,33 @@ export default {
       const b = await http.body(req)
       const n = memory.importCommit(b.items || [], { scope: b.scope === 'global' ? 'global' : 'private' })
       return { ok: true, message: `存进记忆库 ${n} 条${b.scope === 'global' ? '（所有聊天可见）' : ''}` }
-    })
+    }, { sideEffect: true })
     api.route('/style/save', async (req) => {
       const b = await http.body(req)
       memory.setStyle(String(b.key || ''), (b.list || []).map((t) => String(t).trim()).filter(Boolean))
       return { ok: true, message: '说话方式已保存' }
-    })
+    }, { sideEffect: true })
     api.route('/insights/save', async (req) => {
       const b = await http.body(req)
       memory.setInsights(String(b.key || ''), (b.list || []).map((t) => String(t).trim()).filter(Boolean))
       return { ok: true, message: '相处经验已保存' }
-    })
+    }, { sideEffect: true })
     // 单条删除（2026-11-04 面板只有「保存/按记忆重写」，删不掉单条）
     api.route('/insights/delete', async (req) => {
       const b = await http.body(req)
       const ok = memory.removeInsight(String(b.key || ''), String(b.id || ''))
       return ok ? { ok: true, message: '这条相处经验已删除' } : { ok: false, message: '没找到这条记录（可能已被删过）' }
-    })
+    }, { sideEffect: true })
     api.route('/profiles/delete', async (req) => {
       const b = await http.body(req)
       memory.removeProfile(String(b.qq || ''), String(b.scope || ''))
       return { ok: true, message: '小档案已删除' }
-    })
+    }, { sideEffect: true })
     api.route('/memory/extract', async (req) => {
       const b = await http.body(req)
       // 共享流水只读消费，整理进度由记忆模块独立记录。
       return memory.consolidate({ includeToday: b.includeToday !== false })
-    })
+    }, { sideEffect: true })
 
     // 记忆总线（1.3.48）：模块返回值在主库之上叠一层总线。其他模块拿到的
     // api.use('memory') 从此是总线——add/addEvent/recall/listFor/recentEventsFor

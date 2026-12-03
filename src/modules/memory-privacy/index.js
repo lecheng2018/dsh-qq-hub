@@ -198,7 +198,7 @@ export default {
       }
       const items = (memory && typeof memory.list === 'function' ? memory.list() : []).filter((m) => !scope || String(m.scope || 'global') === scope).map(mask)
       return { ok: true, preview, items }
-    })
+    }, { sideEffect: false })
     // 主记忆库按作用域清空（同样二次确认在前端做）。
     // 审计 Q09：过去不区分「记忆条目」与「人物档案」—— 两个分区共用这一个接口，
     // 而它只遍历 memory.list() 删记忆点，人物档案一条都不会被清（面板却报「已清空」）。
@@ -222,7 +222,7 @@ export default {
       const r = memory.clearScopeEntries(scope)
       if (!r.ok) return r
       return { ok: true, message: `已清空 ${r.items} 条记忆（${scope}）`, items: r.items }
-    })
+    }, { sideEffect: true })
     // 单会话隔离开关：scope → open（不隔离）/隔离（默认）。存进模块 settings。
     api.route('/memory-privacy/set-override', async (req) => {
       const q = req?.query?.scope || ''
@@ -234,7 +234,7 @@ export default {
       overrides[scope] = mode === 'open' ? 'open' : ''
       try { api.saveSettings({ overrides }) } catch (error) { return { ok: false, message: '保存失败：' + error.message } }
       return { ok: true, message: mode === 'open' ? `${scope} 已改为不隔离（主人私聊的记忆对这个聊天可见）` : `${scope} 恢复隔离` }
-    })
+    }, { sideEffect: true })
     // 面板：作用域汇总（私聊内容默认不预览，只给条数；全局和本群可以看）
     // 面板数据以「真正生效的那套」为准：主记忆库的作用域分布 + 人物小档案的作用域分布。
     // 本模块自己的 scoped.json 只是附带的一份，模型几乎不会走它，所以面板不能只报它（否则永远 0 条）。
@@ -271,7 +271,7 @@ export default {
         out.mainError = error.message
       }
       return out
-    })
+    }, { sideEffect: false })
     // T3.8：卸载时把总线里缓存的 store 引用清掉，避免热重载后仍指向旧主库实例；
     // 同时注销挂在主库上的作用域覆写闭包 —— 只清 busCached 会留下旧实例的 overrides 快照，
     // 停用/改配置后「open」放行仍在生效（相当于隔离开关关不掉）。

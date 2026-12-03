@@ -8,6 +8,67 @@ import { mimeOf } from '../chat/inbound.js'
 
 const EXE = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'
 
+// 审计 S-6（2026-12-02）：解码像素上限。几十 KB 的文件头可以声明 100000×100000 画布，
+// 解码即数 GB 内存（解压炸弹）。三层防线：尺寸头嗅探（不依赖任何解码库）、
+// ffmpeg 解码器 -max_pixels、sharp limitInputPixels。
+export const MAX_IMAGE_PIXELS = 25_000_000
+
+/**
+ * 轻量尺寸头嗅探：PNG（IHDR）/ JPEG（SOF marker 游走）/ WebP（VP8/VP8L/VP8X）。
+ * 认不出或头不完整返回 null——只用于拦截已知炸弹形状，不做格式判定。
+ */
+export function sniffImageDimensions(buf) {
+  const b = buf
+  if (!Buffer.isBuffer(b) || b.length < 16) return null
+  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 && b.length >= 24 && b.toString('latin1', 12, 16) === 'IHDR') {
+    return { width: b.readUInt32BE(16), height: b.readUInt32BE(20), format: 'png' }
+  }
+  if (b[0] === 0xff && b[1] === 0xd8) {
+    let i = 2
+    const cap = Math.min(b.length, 65536)
+    while (i + 9 < cap) {
+      if (b[i] !== 0xff) { i++; continue }
+      // 审计整改（#296 review）：跳过 0xFF 填充串（真实编码器常在 SOI 后连打多枚 0xFF）
+      let j = i
+      while (j < cap && b[j] === 0xff) j++
+      const m = b[j]
+      if (m === undefined) return null
+      // SOS（0xDA）开始全是熵编码数据，EOI（0xD9）结束——此后不得再按 marker 语义扫描
+      if (m === 0xda || m === 0xd9) return null
+      const isSof = m === 0xc0 || (m >= 0xc1 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc)
+      if (isSof) return { width: b.readUInt16BE(j + 6), height: b.readUInt16BE(j + 4), format: 'jpeg' }
+      if (m === 0xd8 || m === 0x01 || (m >= 0xd0 && m <= 0xd7)) { i = j + 1; continue }
+      if (m === 0x00) { i = j; continue }
+      const len = b.readUInt16BE(j + 1)
+      if (len < 2) return null
+      i = j + 1 + len
+    }
+    return null
+  }
+  if (b.length >= 26 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP') {
+    const tag = b.toString('latin1', 12, 16)
+    if (tag === 'VP8X' && b.length >= 30) return { width: b.readUIntLE(24, 3) + 1, height: b.readUIntLE(27, 3) + 1, format: 'webp' }
+    if (tag === 'VP8 ' && b.length >= 30 && b[23] === 0x9d && b[24] === 0x01 && b[25] === 0x2a) {
+      return { width: b.readUInt16LE(26) & 0x3fff, height: b.readUInt16LE(28) & 0x3fff, format: 'webp' }
+    }
+    if (tag === 'VP8L' && b.length >= 25 && b[20] === 0x2f) {
+      const v = b.readUInt32LE(21)
+      return { width: (v & 0x3fff) + 1, height: ((v >>> 14) & 0x3fff) + 1, format: 'webp' }
+    }
+  }
+  return null
+}
+
+/** 已知尺寸且超限 → 抛错；认不出尺寸的格式返回 null（不误杀，交给解码器自身上限）。 */
+export function assertImageDecodable(buf) {
+  const d = sniffImageDimensions(buf)
+  if (!d || !d.width || !d.height) return null
+  if (d.width * d.height > MAX_IMAGE_PIXELS) {
+    throw new Error(`图片声明像素过大（${d.width}×${d.height}，超过 ${Math.round(MAX_IMAGE_PIXELS / 1e6)}M 上限），已拒收`)
+  }
+  return d
+}
+
 /** ffmpeg 在哪：配置里填的 > PATH 里的 > 几个常见安装位置。找不到返回 ''。 */
 export function findFfmpeg(configured = '', { pathEnv = process.env.PATH || '', exists = existsSync } = {}) {
   const sep = process.platform === 'win32' ? ';' : ':'
@@ -53,7 +114,8 @@ export async function findSharp({ resourcesPath = process.resourcesPath, importe
 export async function shrinkWithSharp(sharp, buf, maxSide) {
   if (typeof sharp !== 'function') return null
   try {
-    const out = await sharp(buf)
+    // 审计 S-6：libvips 的像素闸（默认 0x3FFF×0x3FFF≈2.68 亿太宽），25M 封顶。
+    const out = await sharp(buf, { limitInputPixels: MAX_IMAGE_PIXELS })
       .rotate()
       .resize({ width: maxSide, height: maxSide, fit: 'inside', withoutEnlargement: true })
       .jpeg({ quality: 82 })
@@ -73,6 +135,8 @@ export function shrinkImage(buf, maxSide, ffmpeg, { timeoutMs = 30000 } = {}) {
     try {
       proc = spawn(ffmpeg, [
         '-hide_banner', '-loglevel', 'error', '-nostdin',
+        // 审计 S-6：解码器像素上限（输入侧选项，作用于 -i 的解码）。
+        '-max_pixels', String(MAX_IMAGE_PIXELS),
         '-i', 'pipe:0',
         '-vf', `scale='min(${maxSide},iw)':-2`,
         '-q:v', '4', '-f', 'image2', '-c:v', 'mjpeg', 'pipe:1',
@@ -102,6 +166,12 @@ export async function imageToolBlock (dsh, buf, { ffmpegPath = '', maxSide = 102
   if (!dsh) return null
   let data = buf
   let mediaType = mimeOf(buf)
+  // 审计整改（#296 review）：像素闸提前到体积判断之前无条件执行——
+  // 几十 KB 声明天量画布的炸弹若不先拦，小体积时压根不会进缩图分支就直接登记附件。
+  try { assertImageDecodable(buf) } catch (error) {
+    log?.debug?.(`工具结果里的图被像素闸拦下：${error.message}`)
+    return null
+  }
   if (buf.length > maxBytes) {
     const ffmpeg = findFfmpeg(ffmpegPath)
     let small = ffmpeg ? await shrinkImage(buf, maxSide, ffmpeg) : null

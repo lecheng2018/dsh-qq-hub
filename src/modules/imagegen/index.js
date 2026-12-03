@@ -72,34 +72,34 @@ export default {
       if (req?.method !== 'POST' || !/^application\/json(?:\s*;|$)/i.test(String(req.headers?.['content-type'] || ''))) return { ok: false, message: '账号操作需要 POST JSON 请求' }
       return fn(req)
     }
-    api.route('/image/codex/status', async () => ({ ok: true, ...auth.status(), login: auth.loginStatus() }))
-    api.route('/image/codex/login', accountAction(async () => ({ ok: true, ...(await auth.startLogin()), ...auth.loginStatus() })))
-    api.route('/image/codex/login/status', async () => ({ ok: true, ...auth.loginStatus(), ...auth.status() }))
+    api.route('/image/codex/status', async () => ({ ok: true, ...auth.status(), login: auth.loginStatus() }), { sideEffect: false })
+    api.route('/image/codex/login', accountAction(async () => ({ ok: true, ...(await auth.startLogin()), ...auth.loginStatus() })), { sideEffect: true })
+    api.route('/image/codex/login/status', async () => ({ ok: true, ...auth.loginStatus(), ...auth.status() }), { sideEffect: false })
     api.route('/image/codex/complete', accountAction(async (req) => {
       const body = await api.core.http.body(req)
       const credential = await auth.completeLogin(String(body?.input || ''))
       return { ok: true, email: credential.email || '', accountId: credential.accountId || '' }
-    }))
-    api.route('/image/codex/cancel', accountAction(async () => ({ ok: true, ...auth.cancelLogin('已取消') })))
-    api.route('/image/codex/logout', accountAction(async () => ({ ok: true, ...auth.logout() })))
+    }), { sideEffect: true })
+    api.route('/image/codex/cancel', accountAction(async () => ({ ok: true, ...auth.cancelLogin('已取消') })), { sideEffect: true })
+    api.route('/image/codex/logout', accountAction(async () => ({ ok: true, ...auth.logout() })), { sideEffect: true })
 
     // 她的画作：面板底下的图库（直接读存图目录，可以单张删、开文件夹）
     api.route('/image/gallery', async (req) => {
       const q = api.core.http.query(req)
       const limit = q && q.limit ? Number(q.limit) : api.config().imageGen.galleryShown
       return { ok: true, ...listPaintings({ limit }), dir: api.dataDir('imagegen') }
-    })
+    }, { sideEffect: false })
     api.route('/image/gallery/image', async (req, res) => {
       const p = paintingPath(api.core.http.query(req).file)
       if (!p) return api.core.http.send(res, 404, '')
       const buf = readFileSync(p)
       api.core.http.send(res, 200, buf, String(mimeOf(buf) || 'image/png'))
-    })
+    }, { sideEffect: false })
     api.route('/image/gallery/delete', async (req) => {
       const b = await api.core.http.body(req).catch(() => ({}))
       return removePainting(String((b && b.file) || ''))
-    })
-    api.route('/image/open-folder', async () => openPaintFolder())
+    }, { sideEffect: true })
+    api.route('/image/open-folder', async () => openPaintFolder(), { sideEffect: true })
 
     api.tool(({ chat, level, sessionId }) => (gen.enabled() && chat.kind !== 'system' ? defineTool({
       name: 'qq_draw_image',

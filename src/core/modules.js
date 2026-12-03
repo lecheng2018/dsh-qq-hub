@@ -357,7 +357,11 @@ export function createModules({ ctx, core, getConfig, setConfig, logger, version
         const guarded = guard(`接口 ${path}`, handler)
         if (opts.sideEffect !== undefined) guarded.__sideEffect = opts.sideEffect
         guarded.__isModuleRoute = true
-        routes.set(full, { id, handler: guarded, sideEffect: opts.sideEffect })
+        // 审计 S-3（2026-12-02）：api.route 支持显式 method；'GET' 等价只读声明。
+        const declaredSE = opts.sideEffect !== undefined
+          ? opts.sideEffect
+          : (String(opts.method || '').toUpperCase() === 'GET' ? false : undefined)
+        routes.set(full, { id, handler: guarded, sideEffect: declaredSE })
         return track(() => { if (routes.get(full)?.id === id) routes.delete(full) })
       },
       onDispose: (fn) => track(fn),

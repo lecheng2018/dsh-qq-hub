@@ -91,8 +91,8 @@ export default {
       const { file, engine } = await speak(String(b.text || `你好呀，我是${characterName('', api.config())}`), { noFallback: true })
       const buf = readFileSync(file)
       return { ok: true, engine, mime: file.endsWith('.wav') ? 'audio/wav' : 'audio/mpeg', data: buf.toString('base64') }
-    })
-    api.route('/voice/install', async () => installEdge(api.log))
+    }, { sideEffect: true })
+    api.route('/voice/install', async () => installEdge(api.log), { sideEffect: true })
 
     // DSH 自带语音识别：看状态 / 下载模型
     const stt = () => api.dsh.get('speechToText')
@@ -102,13 +102,13 @@ export default {
       const s = s0.snapshot()
       const p = s.providers.find((x) => x.id === s.selection.providerId) || s.providers[0]
       return { ok: true, enabled: true, provider: p?.id, phase: p?.preparation?.phase || 'ready', detail: p?.preparation, cloud: cloudAsr.status() }
-    })
+    }, { sideEffect: false })
     api.route('/voice/asr-prepare', async () => {
       const s0 = stt()
       if (!s0 || typeof s0.snapshot !== 'function') return { ok: false, message: 'DSH 里没有开启「语音输入」插件' }
       s0.prepare(s0.snapshot().selection.providerId)
       return { ok: true, message: '开始下载识别模型（约 200MB，下好后常驻本机）' }
-    })
+    }, { sideEffect: true })
     // 自检「听语音」（真 QQ）：拿和某人私聊里最近一条语音，走一遍 get_record → 16k → DSH 识别
     api.route('/voice/asr-last', async (req) => {
       const b = await http.body(req)
@@ -120,7 +120,7 @@ export default {
       const t = Date.now()
       const text = await hub.localTranscribe(last.seg)
       return { ok: Boolean(text), heard: text, at: new Date(last.time * 1000).toLocaleString(), ms: Date.now() - t }
-    })
+    }, { sideEffect: true })
     // 自检「听语音」：用当前可用的 TTS 引擎念一句 → 必要时转 16k 单声道 WAV → 云端或 DSH 识别
     api.route('/voice/asr-test', async (req) => {
       const b = await http.body(req)
@@ -157,7 +157,7 @@ export default {
       } catch (error) {
         return { ok: false, said: text, message: String(error.message || error), ms: Date.now() - t }
       }
-    })
+    }, { sideEffect: true })
 
     return { speak, edgeInstalled }
   },

@@ -148,7 +148,7 @@ export default {
     }, 'Token 账本维护')
 
     // 面板/诊断用：今日各会话用量与配额。
-    api.route('/token-usage', async () => ({ ok: true, ...defaultLedger.snapshot() }))
+    api.route('/token-usage', async () => ({ ok: true, ...defaultLedger.snapshot() }), { sideEffect: false })
 
     // 面板「重置今天用量」：清空已用、保留分配，剩余立刻回满。主人手动救急用，
     // 不是日常操作——所以面板按钮做了两步确认，这里不再另设口令。
@@ -158,7 +158,7 @@ export default {
       dirty = true
       flush(true)
       return { ok: true, message: '今天的用量已清零，配额回满', snapshot: snap }
-    })
+    }, { sideEffect: true })
 
     // 设置变化（面板保存 / 配置文件改动）→ 立即按新预算重新分配
     api.on('config', () => { ensureAllocated(api.config(), { force: true }) })
