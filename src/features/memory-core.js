@@ -219,7 +219,10 @@ export function cutAtSentence(line, max = 120) {
 
 export function memoryLine(it, now = Date.now()) {
   const heard = it.status === 'hearsay' ? `（听${it.speaker || '别人'}说）` : ''
-  return `[${whenText(it.at, now)}] ` + (it.aboutName ? `[${it.aboutName}] ` : '') + heard + it.text
+  // guess（模型自己推断出来的）以前不带任何标记，注入后读起来跟核实过的事实一模一样，
+  // 于是「她猜的型号/日期」会被当成记忆直接说出口（2026-12-03 真机：答 6.1、记 2025 年）。
+  const guess = it.status === 'guess' ? '（我猜的，没核实）' : ''
+  return `[${whenText(it.at, now)}] ` + (it.aboutName ? `[${it.aboutName}] ` : '') + heard + guess + it.text
 }
 
 /**
