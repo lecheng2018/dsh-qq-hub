@@ -141,6 +141,12 @@ export function createMemoryIndexCache({ getConfig, load, getRev, derived, getKn
   function scopeFromChatId(chatId) {
     const id = String(chatId || '')
     if (id.startsWith('private:') || id.startsWith('group:')) return id
+    // 审计 M-4（2026-12-02）：'qzone'（空间提炼源）映射到 qzone:<主人>；主人未配置返回空
+    // （fail-closed，调用方自己兜底），批量登记/恢复等按 chatId 反推的链路从此不再拿空域。
+    if (id === 'qzone') {
+      const owner = String(getConfig?.()?.ownerQQ || '')
+      return owner ? `qzone:${owner}` : ''
+    }
     return ''
   }
 
@@ -161,6 +167,8 @@ export function createMemoryIndexCache({ getConfig, load, getRev, derived, getKn
     if (!chat || chat.kind === 'system') return false
     if (raw === 'global') return true
     if (raw === scopeOfChat(chat)) return true
+    // 审计 M-4：qzone:<QQ> 只对同号私聊可见（主人私聊能看到自己的空间提炼域）。
+    if (raw.startsWith('qzone:') && chat.kind === 'private' && raw === `qzone:${chat.userId}`) return true
     if (scopeOverrideFn && scopeOverrideFn(raw, chat)) return true
     return false
   }
@@ -179,7 +187,13 @@ export function createMemoryIndexCache({ getConfig, load, getRev, derived, getKn
   function scopeKeyOf(chatOrScope) {
     if (chatOrScope === 'global') return 'global'
     if (chatOrScope && typeof chatOrScope === 'object') return scopeOfChat(chatOrScope)
-    if (typeof chatOrScope === 'string' && chatOrScope.trim()) return chatOrScope.trim()
+    if (typeof chatOrScope === 'string' && chatOrScope.trim()) {
+      const s = chatOrScope.trim()
+      // 审计整改（#295 review）：按来源字符串 'qzone' 检索时映射到 qzone:<主人>，
+      // 与 scopeFromChatId 同一口径；主人未配置 fail-closed 回空（不给任何域）。
+      if (s === 'qzone') return String(getConfig?.()?.ownerQQ || '') ? `qzone:${getConfig().ownerQQ}` : ''
+      return s
+    }
     return ''
   }
 
@@ -230,6 +244,9 @@ export function createMemoryIndexCache({ getConfig, load, getRev, derived, getKn
       const sc = String(m.scope || '').trim()
       if (!sc) return false
       if (sc === 'global' || sc === scope) return true
+      // 审计整改（#295 review）：主人私聊的召回索引必须纳入 qzone:<同一 userId>
+      // （M-4 的可见域在 indexFor 也要成立，否则 BM25 通路永远丢空间条目）。
+      if (chatLike && chatLike.kind === 'private' && sc === `qzone:${chatLike.userId}`) return true
       return chatLike && scopeOverrideFn && scopeOverrideFn(sc, chatLike)
     })
     const stamp = s.rev || 0

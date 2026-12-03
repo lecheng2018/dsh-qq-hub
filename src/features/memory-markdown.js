@@ -110,19 +110,22 @@ function parseEntryBody(lines, format = MEMORY_FORMAT_V1) {
 
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i]
-    const trimmed = rawLine.trim()
+    // 审计 M-2（2026-12-02）：结构匹配一律用**未 trim 的原始行**——写侧的结构行只出现在
+    // 第 0 列（v2 也只转义行首），正文里缩进的 ###/####/注释标记必须按数据对待。
+    // 旧的 trim 后匹配让「  #### 来源与依据」开区、缩进 entry 标记触发嵌套异常（静默搬家）。
 
     // 提取条目顶部标题（如 ### 饮食偏好）
-    if (!title && currentSection === 'body' && contentLines.length === 0 && /^###\s+/.test(trimmed)) {
-      title = trimmed.replace(/^###\s+/, '')
+    // 审计 M-3（2026-12-02）：title 的换行折叠在写侧完成，这里做对称反转义。
+    if (!title && currentSection === 'body' && contentLines.length === 0 && /^###\s+/.test(rawLine)) {
+      title = unescapeForFormat(rawLine.replace(/^###\s+/, ''), format)
       continue
     }
 
-    if (SECTION_EVIDENCE_RE.test(trimmed)) {
+    if (SECTION_EVIDENCE_RE.test(rawLine)) {
       currentSection = 'evidence'
       continue
     }
-    if (SECTION_REVISION_RE.test(trimmed)) {
+    if (SECTION_REVISION_RE.test(rawLine)) {
       currentSection = 'revision'
       continue
     }
@@ -179,6 +182,13 @@ export function diffRoundTrip(parsedEntries, sourceEntries) {
         problems.push(`条目 ${id} 的 ${field} 往返不一致：写入前「${brief(want)}」→ 解析后「${brief(have)}」`)
       }
     }
+    // 审计 M-3：importance 也纳入对账（写侧原值存储后这里才有意义）。
+    // 0.5 是序列化省略的默认值：源缺省/0.5 与解析缺省视为等价。
+    const impWant = norm(src.importance ?? 0.5)
+    const impHave = norm(got.importance ?? 0.5)
+    if (impWant !== impHave) {
+      problems.push(`条目 ${id} 的 importance 往返不一致：写入前「${impWant}」→ 解析后「${impHave}」`)
+    }
   }
   return problems
 }
@@ -203,8 +213,8 @@ export function parseMarkdownArchive(markdownRaw, { expectedScope = '' } = {}) {
 
   for (let i = 0; i < bodyLines.length; i++) {
     const line = bodyLines[i]
-    const trimmed = line.trim()
-    const startMatch = trimmed.match(ENTRY_START_RE)
+    // 审计 M-2：块边界按原始行匹配（写侧永远在第 0 列输出），缩进的标记行是正文数据。
+    const startMatch = line.match(ENTRY_START_RE)
 
     if (startMatch) {
       if (inEntry) {
@@ -228,7 +238,7 @@ export function parseMarkdownArchive(markdownRaw, { expectedScope = '' } = {}) {
       continue
     }
 
-    if (ENTRY_END_RE.test(trimmed)) {
+    if (ENTRY_END_RE.test(line)) {
       if (!inEntry) {
         throw new Error(`解析错误（行 ${i + 1}）：遇到未配对的 entry 闭合标记 <!-- /qqhub:entry -->`)
       }
@@ -253,7 +263,7 @@ export function parseMarkdownArchive(markdownRaw, { expectedScope = '' } = {}) {
     if (inEntry) {
       entryLines.push(line)
     } else {
-      if (!/^##\s+(当前记忆|历史记录|历史档案)\s*$/.test(trimmed)) {
+      if (!/^##\s+(当前记忆|历史记录|历史档案)\s*$/.test(line)) {
         prologueLines.push(line)
       }
     }
@@ -337,7 +347,9 @@ export function serializeMarkdownArchive({ meta = {}, entries = [], prologue = '
     if (e.chatId !== undefined && e.chatId !== '') entryMeta.chatId = String(e.chatId)
     if (typeof e.at === 'number' && !Number.isNaN(e.at)) entryMeta.at = e.at
     if (typeof e.eventAt === 'number' && !Number.isNaN(e.eventAt)) entryMeta.eventAt = e.eventAt
-    if (typeof e.importance === 'number' && e.importance !== 0.5) entryMeta.importance = Number(e.importance.toFixed(2))
+    // 审计 M-3（2026-12-02）：importance 存原值——旧口径 toFixed(2) 会把 0.666 量化成
+    // 0.67，往返漂移既弄丢权重又无从对账；0.5（默认值）省略不写维持原样。
+    if (typeof e.importance === 'number' && e.importance !== 0.5) entryMeta.importance = e.importance
     if (e.pinned) entryMeta.pinned = 1
     if (e.ephemeral) entryMeta.ephemeral = 1
     if (typeof e.invalidAt === 'number' && e.invalidAt > 0) entryMeta.invalidAt = e.invalidAt
@@ -358,7 +370,10 @@ export function serializeMarkdownArchive({ meta = {}, entries = [], prologue = '
     const out = []
     out.push(`<!-- qqhub:entry ${JSON.stringify(entryMeta)} -->`)
     if (e.title && String(e.title).trim()) {
-      out.push(`### ${String(e.title).trim()}`, '')
+      // 审计 M-3（2026-12-02）：title 折行 + 转义——带 \r\n 的标题会把 ### 行击穿成
+      // 第二根结构行（解析侧吃行/抛错），落盘前折叠为空格并走同一转义口径。
+      const titleLine = String(e.title).replace(/[\r\n]+/g, ' ').trim()
+      out.push(`### ${escapeForFormat(titleLine, format)}`, '')
     }
     if (e.text && String(e.text).trim()) {
       out.push(escapeForFormat(String(e.text).trim(), format), '')

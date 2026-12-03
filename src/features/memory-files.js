@@ -48,7 +48,7 @@ export function scopeToFilePath(scope) {
     if (id === '.' || id === '..' || !/^[a-zA-Z0-9_\-\.]+$/.test(id)) {
       throw new Error(`非法的作用域 ID: "${id}"`)
     }
-    if (kind === 'private' || kind === 'group' || kind === 'system') {
+    if (kind === 'private' || kind === 'group' || kind === 'system' || kind === 'qzone') {
       return join(kind, id, 'memory.md')
     }
     if (kind === 'qq') {
@@ -69,6 +69,8 @@ function personKeyToScope(key) {
   const k = String(key || '').trim()
   if (!k || k === 'self' || k === 'global') return 'global'
   if (k.startsWith('qq:')) return `private:${k.slice(3)}`
+  // 审计整改（#295 review）：qzone 前缀透传——洞察/键归 qzone 域档案，不坠 global。
+  if (k.startsWith('qzone:')) return k
   if (k.startsWith('private:')) return k
   if (k.startsWith('group:')) return k
   return 'global'
@@ -272,6 +274,9 @@ export function openMemoryFiles(memoryDir, { log = console } = {}) {
             retention: Number(e.retention || 0),
             embeddedAt: Number(e.embeddedAt || 0),
             supersededBy: e.supersededBy || undefined,
+            // 审计整改（#295 review）：梦境合并代表条的统计字段必须过白名单落盘。
+            mergedFrom: Array.isArray(e.mergedFrom) && e.mergedFrom.length ? e.mergedFrom.map(String) : undefined,
+            mergedCount: Number(e.mergedCount) > 0 ? Number(e.mergedCount) : undefined,
             history: Array.isArray(e.history) ? e.history.map((h) => (h && typeof h === 'object' ? { ...h } : h)) : undefined,
             ephemeral: e.ephemeral ? 1 : undefined,
             title: e.title || undefined,
@@ -544,6 +549,9 @@ export function openMemoryFiles(memoryDir, { log = console } = {}) {
           ephemeral: it.ephemeral ? 1 : undefined,
           invalidAt: it.invalidAt || undefined,
           supersededBy: it.supersededBy || undefined,
+          // 审计整改（#295 review）：重载侧同样透传（与 save() 白名单成对）。
+          mergedFrom: Array.isArray(it.mergedFrom) && it.mergedFrom.length ? it.mergedFrom.map(String) : undefined,
+          mergedCount: Number(it.mergedCount) > 0 ? Number(it.mergedCount) : undefined,
           history: it.history,
           tags: it.tags,
           source: it.source,

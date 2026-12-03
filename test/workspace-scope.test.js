@@ -18,10 +18,10 @@ test('memory-scope: 作用域纯函数计算与隔离口径', () => {
   assert.equal(scopeOf({ kind: 'group', groupId: '20001' }), 'group:20001')
   assert.equal(scopeOf({ kind: 'unknown' }), 'private:unknown')
 
-  // visibleScopes
+  // visibleScopes（审计 M-4：私聊追加自己的 qzone 域，群与他人不受影响）
   assert.deepEqual(visibleScopes(null), [])
   assert.deepEqual(visibleScopes({ kind: 'system' }), [])
-  assert.deepEqual(visibleScopes({ kind: 'private', userId: '10001' }), ['private:10001', 'global'])
+  assert.deepEqual(visibleScopes({ kind: 'private', userId: '10001' }), ['private:10001', 'qzone:10001', 'global'])
   assert.deepEqual(visibleScopes({ kind: 'group', groupId: '20001' }), ['group:20001', 'global'])
 
   // isVisible

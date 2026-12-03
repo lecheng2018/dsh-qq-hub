@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { withPersonaId, isSubjectiveEntry, effectivePersonaId } from './memory-persona-track.js'
 import { TOTAL_CAP, contradicts, evictScopeItems, quotaForScope, search, similarity, tokenize } from './memory-core.js'
 import { isValidScope } from './memory-scope.js'
+import { serializeMarkdownArchive, parseMarkdownArchive, diffRoundTrip, MEMORY_FORMAT } from './memory-markdown.js'
 
 const TAG_SPLIT_RE = /[,\s，、]+/
 function normalizeTags(tags) {
@@ -96,7 +97,10 @@ export function createMemoryCrud({ getConfig, log, session, indexCache, derived,
     if (!t) return { ok: false, message: '内容是空的' }
 
     const ownerQQ = String(getConfig()?.ownerQQ || '')
-    const finalScope = String(scope || '').trim() || scopeFromChatId(chatId) || (ownerQQ ? `private:${ownerQQ}` : 'global')
+    // 审计 M-4（2026-12-02）：chatId='qzone'（空间提炼入口）落独立作用域 qzone:<主人>，
+    // 不再混进 private:<主人>；99 行「无 chatId 时兜底 private:<主人>」原样保留。
+    const qzoneScope = chatId === 'qzone' && ownerQQ ? `qzone:${ownerQQ}` : ''
+    const finalScope = String(scope || '').trim() || qzoneScope || scopeFromChatId(chatId) || (ownerQQ ? `private:${ownerQQ}` : 'global')
     if (!isValidScope(finalScope)) {
       return { ok: false, message: `作用域不合法：${finalScope}（只接受 global / private:<QQ> / group:<群号>）` }
     }
@@ -113,6 +117,9 @@ export function createMemoryCrud({ getConfig, log, session, indexCache, derived,
     // 自动提炼不该把条目的全局召回权重抬上去（重要性影响跨作用域排序与淘汰）。
     const impCap = finalScope.startsWith('group:') ? 0.6 : 1
     const clampImp = (v) => Math.min(impCap, Math.max(0, Math.min(1, Number(v) || 0.5)))
+    // 审计 M-3（2026-12-02）：title 折叠 \r\n——带换行的标题会在编解码时击穿
+    // 「### 标题」结构行（第二行变成裸结构行），落库前必须清洗成单行。
+    const cleanTitle = (v) => String(v || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 50)
 
     const item = {
       id: randomUUID().slice(0, 8),
@@ -136,7 +143,7 @@ export function createMemoryCrud({ getConfig, log, session, indexCache, derived,
       entity: String(entity || '').slice(0, 30),
       topic: String(topic || '').slice(0, 20),
       evidence: String(evidence || '').slice(0, 200),
-      title: String(title || '').slice(0, 50),
+      title: cleanTitle(title),
       ...(String(speaker || '').trim() ? { speaker: String(speaker).trim().slice(0, 40) } : {}),
       ...(entryStatus === 'hearsay' || entryStatus === 'guess' ? { status: entryStatus } : {}),
       ...(personaId ? { personaId: String(personaId).trim() } : {}),
@@ -234,16 +241,38 @@ export function createMemoryCrud({ getConfig, log, session, indexCache, derived,
       let updated = 0
       let skipped = 0
       let rejected = null
+      // 审计 M-2（2026-12-02）：单条往返自检失败的条目「跳过 + 告警」，不再让一条坏内容
+      // 把整批（乃至整个作用域写盘）阻断。先在克隆态试放、拿落地形态做编解码对账。
+      const roundTripProblems = (item) => {
+        try {
+          const scope = String(item.scope || 'global')
+          const raw = serializeMarkdownArchive({ meta: { format: MEMORY_FORMAT, scope }, entries: [item] })
+          const parsed = parseMarkdownArchive(raw, { expectedScope: scope })
+          return diffRoundTrip(parsed.entries, [item])
+        } catch (error) {
+          return [error.message]
+        }
+      }
       for (const entry of list) {
-        const r = applyAdd(s, entry, { evict: false })
+        const probeState = structuredClone(s)
+        const r = applyAdd(probeState, entry, { evict: false })
         if (!r.ok) {
           skipped++
           rejected ||= r.message
           continue
         }
-        if (r.updated) updated++
+        const targetId = String(r.updated || r.id)
+        const item = probeState.items.find((m) => String(m.id) === targetId)
+        const problems = item ? roundTripProblems(item) : ['探针未找到落地条目']
+        if (problems.length) {
+          skipped++
+          log?.warn?.(`记忆库：单条往返自检失败已跳过（${r.scope}｜${targetId}）：${problems[0]}`)
+          continue
+        }
+        const real = applyAdd(s, entry, { evict: false })
+        if (real.updated) updated++
         else added++
-        if (r.scope) touchedScopes.add(r.scope)
+        if (real.scope) touchedScopes.add(real.scope)
       }
       if (!(added || updated)) {
         return abort({ ok: !rejected, message: rejected || '✓', added, updated, skipped })
@@ -292,7 +321,8 @@ export function createMemoryCrud({ getConfig, log, session, indexCache, derived,
         evidence: String(evidence || '').slice(0, 200),
         entity: String(entity || '').slice(0, 30),
         topic: String(topic || '').slice(0, 20),
-        title: String(title || target.title || '').slice(0, 50),
+        // 审计 M-3：supersede 的 title 也折叠换行（新建条目直接入档）。
+        title: String(title || target.title || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 50),
         supersededFrom: target.id,
         ...(String(speaker || target.speaker || '').trim() ? { speaker: String(speaker || target.speaker).trim().slice(0, 40) } : {}),
         ...((entryStatus === 'hearsay' || entryStatus === 'guess') ? { status: entryStatus }
@@ -404,6 +434,49 @@ export function createMemoryCrud({ getConfig, log, session, indexCache, derived,
     })
   }
 
+  /**
+   * 审计 M-6（2026-12-02）：梦境合并「代表条增补」的落盘口。
+   * dreamConsolidate 的 merges 此前只给被并条目立墓碑，代表条的 mergedFrom/合并
+   * evidence/tags/importance 只活在返回值里——档案还是旧样子（梦里合了、醒来没合）。
+   * 本函数只增补元数据：不改正文、不动 pinned 守卫口径，importance 沿用群 ≤0.6 钳。
+   */
+  function mergeEnrich(id, patch) {
+    if (isClosed()) return false
+    // 审计整改（#295 review）：null/非对象 patch 安全拒绝（默认值只兜 undefined）。
+    if (!patch || typeof patch !== 'object') return false
+    const targetId = String(id || '')
+    if (!targetId) return false
+    return mutate((s, abort) => {
+      const m = s.items.find((x) => String(x.id) === targetId)
+      if (!m) return abort(false)
+      let dirty = false
+      const ev = String(patch.evidence || '').trim()
+      if (ev && ev !== String(m.evidence || '')) { m.evidence = ev.slice(0, 800); dirty = true }
+      if (Array.isArray(patch.tags) && patch.tags.length) {
+        const next = [...new Set([...(m.tags || []), ...patch.tags.map(String)])].slice(0, 5)
+        if (next.join('|') !== (m.tags || []).join('|')) { m.tags = next; dirty = true }
+      }
+      if (patch.importance !== undefined && patch.importance !== null && Number.isFinite(Number(patch.importance))) {
+        const cap = String(m.scope || '').startsWith('group:') ? 0.6 : 1
+        const imp = Math.min(cap, Math.max(Number(m.importance) || 0, Number(patch.importance)))
+        if (imp !== (Number(m.importance) || 0)) { m.importance = imp; dirty = true }
+      }
+      if (Array.isArray(patch.mergedFrom) && patch.mergedFrom.length) {
+        // 审计整改（#295 review）：只有出现真实新增 ID（集合变化）才算变更，避免同批重放空推 rev。
+        const before = new Set((m.mergedFrom || []).map(String))
+        const adds = patch.mergedFrom.map(String).filter((x) => !before.has(x))
+        if (adds.length) {
+          m.mergedFrom = [...before, ...adds]
+          m.mergedCount = Number(patch.mergedCount) || m.mergedFrom.length
+          dirty = true
+        }
+      }
+      if (!dirty) return abort(false)
+      s.rev = (s.rev || 0) + 1
+      return true
+    })
+  }
+
   function invalidate(id, byId = '', opts = {}) {
     if (isClosed()) return false
     const force = opts && typeof opts === 'object' ? opts.force === true : false
@@ -497,6 +570,8 @@ export function createMemoryCrud({ getConfig, log, session, indexCache, derived,
       for (const m of s.items) {
         let hit = false
         if (m.scope === `private:${from}`) { m.scope = `private:${to}`; m.chatId = `private:${to}`; hit = true }
+        // 审计 M-4：qzone 域（空间提炼）同样跟随主人换号迁移，旧号域不留残留。
+        if (m.scope === `qzone:${from}`) { m.scope = `qzone:${to}`; hit = true }
         if (String(m.about || '') === from) { m.about = to; hit = true }
         if (String(m.aboutName || '') === from) { m.aboutName = to; hit = true }
         if (hit) count++
@@ -617,6 +692,7 @@ export function createMemoryCrud({ getConfig, log, session, indexCache, derived,
     recentEventsFor,
     update,
     revise,
+    mergeEnrich,
     remove,
     restore,
     reassignOwner,
