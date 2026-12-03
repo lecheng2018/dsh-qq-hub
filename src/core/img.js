@@ -28,13 +28,20 @@ export function sniffImageDimensions(buf) {
     const cap = Math.min(b.length, 65536)
     while (i + 9 < cap) {
       if (b[i] !== 0xff) { i++; continue }
-      const m = b[i + 1]
+      // 审计整改（#296 review）：跳过 0xFF 填充串（真实编码器常在 SOI 后连打多枚 0xFF）
+      let j = i
+      while (j < cap && b[j] === 0xff) j++
+      const m = b[j]
+      if (m === undefined) return null
+      // SOS（0xDA）开始全是熵编码数据，EOI（0xD9）结束——此后不得再按 marker 语义扫描
+      if (m === 0xda || m === 0xd9) return null
       const isSof = m === 0xc0 || (m >= 0xc1 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc)
-      if (isSof) return { width: b.readUInt16BE(i + 7), height: b.readUInt16BE(i + 5), format: 'jpeg' }
-      if (m === 0xd8 || m === 0xd9 || m === 0x01 || (m >= 0xd0 && m <= 0xd7)) { i += 2; continue }
-      const len = b.readUInt16BE(i + 2)
+      if (isSof) return { width: b.readUInt16BE(j + 6), height: b.readUInt16BE(j + 4), format: 'jpeg' }
+      if (m === 0xd8 || m === 0x01 || (m >= 0xd0 && m <= 0xd7)) { i = j + 1; continue }
+      if (m === 0x00) { i = j; continue }
+      const len = b.readUInt16BE(j + 1)
       if (len < 2) return null
-      i += 2 + len
+      i = j + 1 + len
     }
     return null
   }
@@ -159,12 +166,13 @@ export async function imageToolBlock (dsh, buf, { ffmpegPath = '', maxSide = 102
   if (!dsh) return null
   let data = buf
   let mediaType = mimeOf(buf)
+  // 审计整改（#296 review）：像素闸提前到体积判断之前无条件执行——
+  // 几十 KB 声明天量画布的炸弹若不先拦，小体积时压根不会进缩图分支就直接登记附件。
+  try { assertImageDecodable(buf) } catch (error) {
+    log?.debug?.(`工具结果里的图被像素闸拦下：${error.message}`)
+    return null
+  }
   if (buf.length > maxBytes) {
-    // 审计 S-6：先过尺寸头嗅探——声明天量像素的炸弹直接不带图，不进任何解码器。
-    try { assertImageDecodable(buf) } catch (error) {
-      log?.debug?.(`工具结果里的图被像素闸拦下：${error.message}`)
-      return null
-    }
     const ffmpeg = findFfmpeg(ffmpegPath)
     let small = ffmpeg ? await shrinkImage(buf, maxSide, ffmpeg) : null
     // 没装 ffmpeg 时用 DSH 自带的 sharp（libvips），用户不必额外安装

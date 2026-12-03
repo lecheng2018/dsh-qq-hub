@@ -226,11 +226,37 @@ export function createPanelGuard({ getConfig, log, prefix = DEFAULT_PREFIX, isAu
   // 决定；关掉后非本机 IP 想访问面板，必须把域名/IP 显式登记进 allowedHosts。
   const getNetIfaces = networkInterfaces || (() => { try { return os.networkInterfaces() } catch { return {} } })
   const isLoopbackIp = (ip) => /^127\./.test(ip) || ip === '::1' || /^::ffff:127\./i.test(ip)
+  // #296 整改：v4-mapped（::ffff:a.b.c.d）与 IPv6 zone 后缀（fe80::1%eth0）归一
+  const canonIp = (ip) => {
+    const bare = String(ip).split('%')[0].toLowerCase()
+    const mapped = /^::ffff:([0-9.]+)$/.exec(bare)
+    return mapped ? mapped[1] : bare
+  }
+  // 审计整改（#296 review）：allowLanIps 的语义是「局域网段字面量」而非「任意 IP」。
+  // 私网/链路本地/ULA 判定；CGNAT 100.64.0.0/10（运营商级 NAT，家用 Tailscale 段常见）
+  // 归入局域网一并放行，明确列在此处便于收紧时一眼看到。
+  const isLanIp = (ipRaw) => {
+    const ip = canonIp(ipRaw)
+    if (net.isIP(ip) === 4) {
+      const o = ip.split('.').map(Number)
+      if (o[0] === 10) return true
+      if (o[0] === 172 && o[1] >= 16 && o[1] <= 31) return true
+      if (o[0] === 192 && o[1] === 168) return true
+      if (o[0] === 169 && o[1] === 254) return true // 链路本地
+      if (o[0] === 100 && o[1] >= 64 && o[1] <= 127) return true // CGNAT（见上注释）
+      return false
+    }
+    if (net.isIP(ip) === 6) {
+      if (ip === '::' || ip.startsWith('fe80:') || /^f[cd][0-9a-f]{2}:/.test(ip)) return true // link-local / ULA fc00::/7
+      return false
+    }
+    return false
+  }
   function localIpSet() {
     const set = new Set()
     try {
       for (const list of Object.values(getNetIfaces() || {})) {
-        for (const a of list || []) if (a && a.address) set.add(String(a.address).toLowerCase())
+        for (const a of list || []) if (a && a.address) set.add(canonIp(a.address))
       }
     } catch { /* 拿不到网卡就只认回环（fail-closed） */ }
     return set
@@ -244,8 +270,11 @@ export function createPanelGuard({ getConfig, log, prefix = DEFAULT_PREFIX, isAu
     const extra = (cfgPanel.allowedHosts || []).map((s) => hostNameOf(String(s))).filter(Boolean)
     if (extra.includes(name)) return true
     if (net.isIP(name)) {
-      if (isLoopbackIp(name) || localIpSet().has(name.toLowerCase())) return true
-      return cfgPanel.allowLanIps !== false
+      const ip = canonIp(name)
+      if (isLoopbackIp(ip) || localIpSet().has(ip)) return true
+      // #296 整改：默认只放行局域网段——公网 IP 字面量（如 8.8.8.8）即便 allowLanIps
+      // 开着也必须 403，想访问面板请显式登记进 allowedHosts。
+      return cfgPanel.allowLanIps !== false && isLanIp(ip)
     }
     return false
   }

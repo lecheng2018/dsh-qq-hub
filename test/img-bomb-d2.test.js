@@ -97,3 +97,35 @@ test('D2：sharp 走 limitInputPixels=25M；ffmpeg spawn 带 -max_pixels（源�
     assert.match(src, /'-max_pixels'/, 'ffmpeg 解码参数要带 -max_pixels')
   })
 })
+
+// —— 审计整改 Batch 5（#296 review）：小体积炸弹与 JPEG 填充字节 ——
+test('整改 D2：≤maxBytes 的小体积 PNG 炸弹也必须被像素闸拦截', async () => {
+  const { imageToolBlock } = await import('../src/core/img.js')
+  // 24 字节的 IHDR 声明 99999×99999（远小于 500KB 阈值——旧实现只在超阈值分支才查像素）
+  const bomb = pngWithSize(99999, 99999)
+  const dsh = { get: () => ({ admitPromptContent: async () => [{ type: 'image', attachment: { ref: 'att-1' } }] }) }
+  const out = await imageToolBlock(dsh, bomb, { maxBytes: 500 * 1024, log: { debug() {} } })
+  assert.equal(out, null, '小体积大画布炸弹不得进入附件/解码通路（旧实现会直接登记）')
+})
+
+test('整改 D2：JPEG marker 游走跳过 0xFF 填充、遇 SOS/EOI 终止', () => {
+  // 真实编码常见 SOI 后多枚 0xFF 填充再跟 APPn/SOF——旧游走按「b[i]===0xff」逐步 +2，
+  // 遇到连续 0xFF 会错位漏掉 SOF 尺寸。
+  const b = Buffer.alloc(40)
+  b.writeUInt16BE(0xffd8, 0)
+  b[2] = 0xff; b[3] = 0xff; b[4] = 0xff // 填充字节
+  b[5] = 0xff; b[6] = 0xc0 // SOF0
+  b.writeUInt16BE(17, 7)
+  b[9] = 8
+  b.writeUInt16BE(4096, 10); b.writeUInt16BE(3072, 12)
+  const d = sniffImageDimensions(b)
+  assert.deepEqual(d, { width: 3072, height: 4096, format: 'jpeg' }, `0xFF 填充须被跳过：${JSON.stringify(d)}`)
+  // SOS 之后的熵数据里出现 0xFFC0 形态不得再被当 SOF
+  const s = Buffer.alloc(32)
+  s.writeUInt16BE(0xffd8, 0)
+  s[2] = 0xff; s[3] = 0xc0; s.writeUInt16BE(17, 4); s[6] = 8; s.writeUInt16BE(100, 7); s.writeUInt16BE(200, 9)
+  s[20] = 0xff; s[21] = 0xda // SOS：此后停扫
+  s[22] = 0xff; s[23] = 0xc0
+  const d2 = sniffImageDimensions(s)
+  assert.equal(d2.width, 200, 'SOS 前的真实 SOF 生效')
+})
