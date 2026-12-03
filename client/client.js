@@ -4762,9 +4762,6 @@ function QQHubPage() {
       if (hadLocalEdits && staleBase) {
         const fresh = stJsonRef.current ? JSON.parse(stJsonRef.current) : null;
         const merged = rebaseDraft(staleBase, body2, fresh && fresh.config || staleBase);
-        const mergedState = { ...fresh || {}, config: merged };
-        stJsonRef.current = JSON.stringify(mergedState);
-        setSt(mergedState);
         setDraft(clone(merged));
       }
       return false;

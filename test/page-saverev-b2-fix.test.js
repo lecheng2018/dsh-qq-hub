@@ -34,6 +34,10 @@ test('page.js：saveRevRef 同步版本号；部分成功/stale 都有明确处�
   assert.match(page, /rev: saveRevRef\.current/, '请求体从 ref 取版本号（不看闭包 st）')
   assert.match(page, /saveRevRef\.current = r\.saveRev/, '回包（成功与部分成功）即时同步')
   assert.match(page, /rebaseDraft/, 'stale 冲突走字段级合并，不静默保留旧 draft')
+  const staleBlock = (page.match(/if \(hadLocalEdits && staleBase\) \{[\s\S]*?\n\s{6}\}/) || [''])[0]
+  assert.ok(staleBlock, '应定位到 stale 本地改动合并分支')
+  assert.match(staleBlock, /setDraft\(clone\(merged\)\)/, '只更新 draft，让 dirty 保持 true')
+  assert.doesNotMatch(staleBlock, /setSt\(|stJsonRef\.current\s*=/, '绝不把未提交的 merged 写回服务端基线 st/stJsonRef（否则 5s 轮询会冲掉草稿）')
 })
 
 test('routes-config：部分成功（密码没改）也要回自增后的 saveRev', async () => {

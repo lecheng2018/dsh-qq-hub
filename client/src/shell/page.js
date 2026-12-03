@@ -134,9 +134,8 @@ function QQHubPage() {
       if (hadLocalEdits && staleBase) {
         const fresh = stJsonRef.current ? JSON.parse(stJsonRef.current) : null
         const merged = rebaseDraft(staleBase, body, (fresh && fresh.config) || staleBase)
-        const mergedState = { ...(fresh || {}), config: merged }
-        stJsonRef.current = JSON.stringify(mergedState)
-        setSt(mergedState)
+        // 保留服务端基线 fresh（绝不把未提交的 merged 写回 st/stJsonRef）：
+        // 否则 dirty 会瞬间变 false，导致 Ctrl+S 失效且 5 秒轮询把草稿刷回服务端旧值。
         setDraft(clone(merged))
       }
       return false
