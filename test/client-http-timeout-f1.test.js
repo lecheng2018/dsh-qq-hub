@@ -56,10 +56,17 @@ test('F1：慢接口调用点显式放宽（60s~120s，防 15s 误杀）', () =>
   assert.match(browser, /\/browser\/install[\s\S]{0,120}timeoutMs/, '/browser/install 要放宽超时')
 })
 
-test('U-4：市场进度轮询的 catch 不再静默吞错', () => {
+test('U-4：市场进度轮询的报错要真出得来——get() 对 HTTP 错误不 reject（运行时验证）', async () => {
+  const { get } = await import('../client/src/core/http.js')
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => ({ ok: false, status: 500, text: async () => '{"ok":false,"message":"插件没在跑"}' })
+  try {
+    const r = await get('/modules/market/progress')
+    assert.equal(r.ok, false, 'get 已把错误折叠进返回值——轮询里的 .catch 是死代码，必须在 then 判 ok')
+  } finally { globalThis.fetch = originalFetch }
+  // 轮询代码必须按返回值报错（不再只挂 catch）
   const modules = SRC('../client/src/views/modules.js')
-  const line = (modules.match(/.*modules\/market\/progress.*/) || [''])[0]
-  assert.notEqual(line, '', '轮询行存在')
-  assert.doesNotMatch(line, /catch\(\(\) => \{\}\)/, '不能再空吞')
-  assert.match(line, /catch\(\s*\(?\w*\)?\s*=>\s*\{?[^}]*(!setProg|setPollErr|toast|warn)/, '错误要有出口')
+  assert.match(modules, /get\('\/modules\/market\/progress'\)\.then\(\(r\) => \{[\s\S]{0,260}ok === false[\s\S]{0,120}toast/, '轮询 then 分支显式判错并提示')
+  // LocalApi 的状态读取同样不能把 ok:false 的壳当数据
+  assert.match(modules, /get\('\/local\/status'\)\.then\(\(r\) => \{[\s\S]{0,200}ok === false/, 'LocalApi 判 ok:false')
 })

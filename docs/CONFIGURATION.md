@@ -148,6 +148,7 @@
 | `security.identityGuard.enabled` | 是否检查出站内容中的受保护账号 |
 | `security.identityGuard.mode` | `block` 拦截或 `warn` 仅告警 |
 | `security.panel.allowedHosts` | 允许访问面板的额外域名数组 |
+| `security.panel.allowLanIps` | Host 为 IP 字面量时是否放行**局域网段**（默认 `true`）；回环与本机网卡 IP 恒放行，公网 IP 一律需显式登记到 `allowedHosts`。设为 `false` 后连私网 IP 直访也拒绝，仅适合纯域名部署 |
 | `bridge.http` | 是否开放 `/open/*` HTTP 联动接口；默认 `false`，不影响面板读写 |
 | `bridge.token` | `/open/*` 联动密钥；默认空字符串，开放接口要求非空且匹配 |
 
@@ -183,7 +184,8 @@
 {
   "security": {
     "panel": {
-      "allowedHosts": ["nas.example.com"]
+      "allowedHosts": ["nas.example.com"],
+      "allowLanIps": true
     }
   }
 }

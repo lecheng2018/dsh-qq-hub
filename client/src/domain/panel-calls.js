@@ -16,13 +16,39 @@
 export function normalizePanelCall(p) {
   const raw = String(p ?? '').trim()
   if (!raw) return ''
+  // 审计整改（#297 review）：反斜杠在 Windows/URL 解析里等价分隔符，一律拒；
+  // 控制字符（含 %00 解码后）同理——它们永远不该出现在本插件接口路径里。
+  if (raw.includes('\\')) return ''
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(raw)) return ''
   // 协议相对（//host）与绝对 URL 一律拒：面板只该打本插件 API
   if (raw.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(raw)) return ''
   const path = raw.split('?')[0].split('#')[0]
   if (!path.startsWith('/')) return ''
-  // 目录穿越段拒掉（.. 或 a/../b）
-  if (path.split('/').includes('..')) return ''
+  // 目录穿越段检查对「原始段 + decodeURIComponent 段」双形态生效（%2e%2e 变形拒）；
+  // 解码失败按非法处理（fail-closed）。
+  for (const seg of path.split('/')) {
+    if (seg === '..' || seg === '.') return ''
+    try {
+      const dec = decodeURIComponent(seg)
+      if (dec === '..' || dec === '.') return ''
+      // eslint-disable-next-line no-control-regex
+      if (/[\u0000-\u001f\u007f]/.test(dec)) return ''
+    } catch { return '' }
+  }
   return path
+}
+
+/**
+ * 规范化后的安全请求目标：路径用净化结果，query/hash 原样保留（参数值不是路径攻击面）。
+ * 非法返回 ''。ExtPanel 发请求必须用它，绝不直接拼原始 p。
+ */
+export function safePanelPath(p) {
+  const raw = String(p ?? '')
+  const norm = normalizePanelCall(raw)
+  if (!norm) return ''
+  const cut = raw.search(/[?#]/)
+  return cut < 0 ? norm : norm + raw.slice(cut) // query/hash 原样带过（值不是路径攻击面）
 }
 
 /**
@@ -44,5 +70,9 @@ export const BUILTIN_PANEL_CALL_PREFIXES = {
  */
 export function isPanelCallAllowed(moduleId, normalizedPath) {
   const prefixes = BUILTIN_PANEL_CALL_PREFIXES[String(moduleId || '')] || []
-  return prefixes.some((pre) => normalizedPath === pre || normalizedPath.startsWith(pre))
+  // 审计整改（#297 review）：前缀必须按路径段边界匹配——'/token-usage' 放行
+  // '/token-usage/reset'，但不放行 '/token-usage-evil'。
+  return prefixes.some((pre) => normalizedPath === pre
+    || normalizedPath.startsWith(pre + '/')
+    || (pre.endsWith('/') && normalizedPath.startsWith(pre)))
 }

@@ -57,3 +57,39 @@ test('F5：ExtPanel 接线——call 走守卫 + 面板挂同源同权限警示�
   assert.match(api, /BUILTIN_PANEL_CALL_PREFIXES|跨路由白名单/, 'API.md 写明内置面板 call 白名单约束')
   assert.ok(Object.keys(BUILTIN_PANEL_CALL_PREFIXES).length >= 3)
 })
+
+// —— 审计整改 Batch 6（#297 review）：反斜杠/编码穿越与段边界 ——
+test('整改 F5：反斜杠、控制字符、%2e 变形、协议相对一律拒绝', () => {
+  assert.equal(normalizePanelCall('/memory-privacy/..\\..\\save'), '', '反斜杠穿越拒')
+  assert.equal(normalizePanelCall('/..\\..\\save'), '')
+  assert.equal(normalizePanelCall('/\\evil.example/x'), '', '反斜杠打头形态拒')
+  assert.equal(normalizePanelCall('/%2e%2e/save'), '', 'URL 编码的 .. 拒')
+  assert.equal(normalizePanelCall('/a%00b'), '', '解码出控制字符拒')
+  assert.equal(normalizePanelCall('/memory-privacy/list?scope=x'), '/memory-privacy/list', '正常带 query 仍可')
+})
+
+test('整改 F5：前缀匹配按路径段边界（/token-usage 不得放行 /token-usage-evil）', () => {
+  assert.equal(isPanelCallAllowed('token-billing', '/token-usage'), true)
+  assert.equal(isPanelCallAllowed('token-billing', '/token-usage/reset'), true)
+  assert.equal(isPanelCallAllowed('token-billing', '/token-usage-evil'), false, '段边界！')
+  assert.equal(isPanelCallAllowed('memory-privacy', '/memory-privacy/list'), true)
+  assert.equal(isPanelCallAllowed('memory-privacy', '/memory-privacy-evil/stats'), false)
+})
+
+test('整改 F5：ExtPanel 用规范后的安全路径发请求，不拼原始 p（源码契约）', () => {
+  const modules = readFileSync(new URL('../client/src/views/modules.js', import.meta.url), 'utf8')
+  assert.match(modules, /const target = safePanelPath\(p\)[\s\S]{0,700}get\(base \+ target\)/, '请求 URL 由净化后的安全路径构成')
+  assert.doesNotMatch(modules, /body === undefined \? get\(base \+ p\)/, '不得再把未处理的 p 直接拼 URL')
+})
+
+test('整改 F1：慢接口调用点补全 timeoutMs（voice/install、asr-test、extract、backfill、rebuild、diary/run）', () => {
+  const voice = readFileSync(new URL('../client/src/views/voice.js', import.meta.url), 'utf8')
+  assert.match(voice, /post\('\/voice\/install'[^)]*\{[^}]*timeoutMs: 1\d{5}/, '/voice/install 120s')
+  assert.match(voice, /post\('\/voice\/asr-test'[\s\S]{0,120}timeoutMs/, '/voice/asr-test 放宽')
+  const mem = readFileSync(new URL('../client/src/views/memory.js', import.meta.url), 'utf8')
+  assert.match(mem, /post\('\/memory\/extract'[^)]*\{[^}]*timeoutMs/, '/memory/extract 放宽')
+  assert.match(mem, /post\('\/memory\/vector\/backfill'[^)]*\{[^}]*timeoutMs/, 'backfill 放宽')
+  assert.match(mem, /post\('\/profiles\/rebuild'[\s\S]{0,80}timeoutMs/, 'rebuild 放宽')
+  const diary = readFileSync(new URL('../client/src/views/diary.js', import.meta.url), 'utf8')
+  assert.match(diary, /post\('\/diary\/run'[\s\S]{0,40}timeoutMs/, 'diary/run 放宽')
+})

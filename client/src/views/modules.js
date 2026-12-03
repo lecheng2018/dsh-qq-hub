@@ -4,7 +4,7 @@ import { useField } from '../ui/form.js'
 import { API } from '../core/api-base.js'
 import { clone, setPath, getPath, timeAgo, copy, cx } from '../core/utils.js'
 import { get, post } from '../core/http.js'
-import { normalizePanelCall, isPanelCallAllowed } from '../domain/panel-calls.js'
+import { normalizePanelCall, isPanelCallAllowed, safePanelPath } from '../domain/panel-calls.js'
 
 /**
  * 审计 C-1（2026-12-02）：本视图所有直连 /save 一律带并发版本号（st.saveRev）。
@@ -26,7 +26,12 @@ function LocalApi({ draft, setDraft, toast }) {
   const [st, setSt] = useState(null)
   const [busy, setBusy] = useState('')
   const [img, setImg] = useState('')
-  const load = () => get('/local/status').then(setSt)
+  const load = () => get('/local/status').then((r) => {
+    // 审计整改（#297 review）：get() 已把 HTTP 错误折叠成 ok:false 返回，
+    // 不判就会把报错壳当状态数据塞进 UI。
+    if (r && r.ok === false) { toast(r.message || '本地接口状态没读到', 'err'); return }
+    setSt(r)
+  })
   useEffect(() => { load() }, [])
   const act = async (path, slot, label) => { setBusy(slot + label); const r = await post(path, { slot }); setBusy(''); toast(r.message, r.ok ? 'ok' : 'err'); if (r.image) setImg(r.image); load() }
   const list = (st && st.list) || []
@@ -228,7 +233,12 @@ function Market({ st, toast, reload }) {
   useEffect(() => { load() }, [])
   useEffect(() => {
     if (!busy) return undefined
-    const t = setInterval(() => get('/modules/market/progress').then((r) => setProg(r.progress)).catch((error) => toast('进度查询失败：' + error.message, 'err')), 700)
+    const t = setInterval(() => get('/modules/market/progress').then((r) => {
+      // 审计整改（#297 review）：get() 永不 reject，旧 .catch 是死代码；
+      // 报错必须在 then 里判 ok，失败时保留上一帧进度不清空。
+      if (!r || r.ok === false) { toast('进度查询失败：' + ((r && r.message) || '未知错误'), 'err'); return }
+      setProg(r.progress)
+    }), 700)
     return () => clearInterval(t)
   }, [busy])
   const enabled = st.config?.modules?.market?.enabled === true
@@ -542,10 +552,13 @@ function ExtPanel({ m, st, settings, draftSettings, setSettings, toast, reload, 
         // 别的模块甚至面板核心接口。扩展面板带前缀天然隔离，不额外拦截。
         // 拒绝时返回同构对象，面板代码 r.ok 判法不变。
         const call = (p, body) => {
+          // 审计整改（#297 review）：发请求必须用净化后的安全路径（norm+query），
+          // 绝不把未处理的原始 p 拼进 URL。
+          const target = safePanelPath(p)
+          if (!target) return Promise.resolve({ ok: false, message: '面板请求路径不合法（只能用 / 开头的本插件接口路径）' })
           const norm = normalizePanelCall(String(p || ''))
-          if (!norm) return Promise.resolve({ ok: false, message: '面板请求路径不合法（只能用 / 开头的本插件接口路径）' })
           if (base === '' && !isPanelCallAllowed(m.id, norm)) return Promise.resolve({ ok: false, message: `模块 ${m.id} 的面板没有登记 ${norm} 接口白名单（跨路由需审查后加入 panel-calls.js）` })
-          return (body === undefined ? get(base + p) : post(base + p, body))
+          return (body === undefined ? get(base + target) : post(base + target, body))
         }
         // NumInput / ListInput 一起交给模块面板：它们自带「输入过程不归一、失焦才写完」的语义，
         // 模块自己写数字框时不用再重复踩那个坑（贴吧面板的浏览间隔曾经失焦被夹回 10）。
