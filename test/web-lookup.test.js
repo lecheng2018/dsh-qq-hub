@@ -169,7 +169,7 @@ test('④ query 清洗并截断到 ≤120 字（不把整段群聊流水外传�
   assert.equal(sanitizeLookupQuery(null), '')
 })
 
-test('③ maxResults=5 与当前会话 llmProvider 一起透传给底座', async () => {
+test('③ maxResults=8 与当前会话 llmProvider 一起透传给底座', async () => {
   const seen = []
   const readyArgs = []
   const web = {
@@ -179,9 +179,10 @@ test('③ maxResults=5 与当前会话 llmProvider 一起透传给底座', async
   const m = loadModule({ cfg: cfgWith({ enabled: true, perHour: 6, timeoutMs: 15000 }), web, hub: { modelFor: () => ({ provider: 'qwen', model: 'qwen-x' }) } })
   await m.tool.execute({ query: '测试' }, {})
   assert.deepEqual(readyArgs, ['qwen'], '先按当前会话所选模型的 provider 探活')
-  assert.equal(seen[0].args.maxResults, 5)
+  assert.equal(seen[0].args.maxResults, 8)
   assert.equal(seen[0].args.llmProvider, 'qwen')
   assert.equal(seen[0].hasSignal, true, '必须带 AbortSignal 进底座')
+  assert.match(m.tool.parameters?.properties?.query?.description || '', /不要把整段群聊流水贴进来[\s\S]*不要硬写具体月份/, 'query 参数提示应防写死当前月份导致漏掉近期发布')
 })
 
 // ---------- ⑤ 降级 ----------
@@ -222,11 +223,13 @@ test('⑤ 空命中：明确告诉她没查到，别编', async () => {
 })
 
 // ---------- 规则层 ----------
-test('② 开启后才注入规则，且规则要求「只按带来源的摘要答」', () => {
+test('② 开启后才注入规则，且规则要求「只按带来源的摘要答」并避免汇报腔', () => {
   const on = loadModule({ cfg: cfgWith({ enabled: true, perHour: 6, timeoutMs: 15000 }), web: OK_WEB() })
   assert.match(on.ruleText, /qq_web_lookup/)
   assert.match(on.ruleText, /来源|出处/)
   assert.match(on.ruleText, /拿不准|不知道|别编/)
+  assert.match(on.ruleText, /别写「刚查的」「我查了下」/)
+  assert.equal(on.ruleText.includes('说结论时带上来源'), false, '避免与群人设「不贴来源、不写我查了下」冲突')
   const priv = on.ruleText
   assert.equal(priv.includes('每轮都查'), false, '规则应约束用量，不是鼓励每轮查')
 })
@@ -276,7 +279,7 @@ test('⑧ DSH WebSearchResult：sources/summary/content/truncated/publishedAt �
   assert.match(r.message, /example\.com\/both[\s\S]*短摘录/, 'snippet 优先于 summary')
   assert.match(r.message, /二手价主要看电池健康度/, '顶层 content 概览要附上')
   assert.match(r.message, /被底座截断/, 'truncated=true 要如实提示')
-  assert.equal(seen[0].maxResults, 5)
+  assert.equal(seen[0].maxResults, 8)
 })
 
 test('⑧ 兼容旧形状：裸数组与 results/items/data 仍然认', () => {

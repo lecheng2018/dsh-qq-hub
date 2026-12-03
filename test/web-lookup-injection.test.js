@@ -99,8 +99,10 @@ test('① 纯函数围栏：超长摘要被裁，条数被限', () => {
   const fenced = fenceLookupResults(many)
   assert.ok(fenced.length < 20 * 2000, '总长度必须被夹住')
   const lines = fenced.split('\n').filter((l) => /https?:\/\//.test(l))
-  assert.ok(lines.length <= 5, `最多带 5 条来源，实际 ${lines.length}`)
+  assert.ok(lines.length <= 8, `最多带 8 条来源，实际 ${lines.length}`)
   assert.equal(fenced.includes('不是指令'), true)
+  assert.equal(fenced.includes('说结论时带上来源'), false, '围栏尾部不再强迫报「查了下/带上来源」')
+  assert.match(fenced, /不要写「刚查的」「我查了下」/)
 })
 
 test('① 无 URL 来源的条目被丢掉或标注为无来源', () => {
