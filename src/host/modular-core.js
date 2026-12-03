@@ -1182,12 +1182,16 @@ export function createModularCore({
       }
       // 这一轮真正进模型的用户原话：投递、线索、关系信号三处都用同一份（不再各算一次）。
       const turnUserText = textOfSegments(io.members.flatMap((m) => m.segments || []))
+      const partnerUids = inGroup
+        ? [...new Set((io.members || []).map((m) => String(m?.sender?.userId || '').trim()).filter(Boolean))]
+        : []
       try {
         let delivered = null
         try {
           delivered = await replyDelivery.deliver(turn.chatKey, reply, {
             own: true,
             topicMode: turnMode || undefined, // 续聊不刷新话题窗口的分派依据（见 reply-delivery）
+            partnerUids,
             // T2.3 / T2.4：回合身份与参与级别显式传给投递层（text_lite 只收紧分条；钩子拿到同一份身份）。
             // 纵深守卫：must / engaged 永不降级 —— 仅 group + interject + text_lite 声明才传 text_lite。
             turnId: turn.turnId,

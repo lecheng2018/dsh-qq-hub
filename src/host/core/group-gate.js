@@ -139,6 +139,9 @@ export function createGroupGate({ getConfig, log, debug, groups, memoryScore, at
       // engaged 连聊预算的两路输入：已接条数（含在途未结账回合）+ 入场时刻（group-policy 封顶）
       engagedReplies: groups.engagedReplies(gid) + inFlightEng,
       engagedSince: groups.engagedSince(gid),
+      engagedEntryMode: groups.engagedEntryMode?.(gid) || '',
+      engagedPartnerUids: groups.engagedPartnerUids?.(gid) || [],
+      userId: String(userId ?? ''),
       mentioned: !!mentioned,
       repliedToBot: !!repliedToBot,
       fromOwner: isOwner(cfg, userId),
