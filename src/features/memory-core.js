@@ -233,7 +233,8 @@ export function memoryLine(it, now = Date.now()) {
  * 浏览经历（B站/小黑盒/画画）源源不断，原来一律 return false → 记忆库只增不减。
  * 现在按清晰度分级，每天最多降一档（慢慢模糊，不是突然消失）：
  *   vivid（清晰）→ clear（清楚）→ fuzzy（模糊，正文已截断）→ trace（只剩印象）→ 遗忘
- * 主人相关的记忆（about 是主人 QQ，或 importance ≥ 0.65）永不遗忘，最差保持 clear。
+ * 主人相关的记忆（about 是主人 QQ，或 importance ≥ 0.65）永不遗忘，最差保持 clear；
+ * 但 status=guess（提炼模型没核实的推断）不享受这条豁免——它会随时间正常淡出。
  */
 /** 这条记忆是不是主人相关的。两边都要非空才比较——空串相比会恒等，把普通记忆误判成主人的。 */
 export function isOwnerMemory(m) {
@@ -248,7 +249,9 @@ export const CLARITY_STEPS = ['vivid', 'clear', 'fuzzy', 'trace']
 export function clarityOf(m, now = Date.now()) {
   if (m.pinned) return 'vivid'
   const r = retention(m, now)
-  const own = isOwnerMemory(m) || (Number(m.importance) || 0) >= 0.65
+  // guess 不吃保底（#304 评审补刀）：没核实的猜测最差就该照常淡出，
+  // 否则一条挂到主人名下的错误型号会以「clear」口吻每轮注入。
+  const own = m.status !== 'guess' && (isOwnerMemory(m) || (Number(m.importance) || 0) >= 0.65)
   // 主人的重要记忆最差保持 clear（surfcore 的 minOwnerImportance 规则）
   if (r >= 0.5) return 'vivid'
   if (r >= 0.25) return 'clear'
@@ -263,9 +266,13 @@ export function shouldForget(m, now = Date.now()) {
   if (m.pinned) return false
   // 经验/洞察/你亲手加的：不自动忘
   if (m.source !== 'auto' && m.source !== 'event') return false
-  // 主人相关或明确重要的：不遗忘
-  if ((Number(m.importance) || 0) >= 0.65) return false
-  if (isOwnerMemory(m)) return false
+  // 主人相关或明确重要的：不遗忘。但 guess 除外（#304 评审补刀）——
+  // importance 是提炼模型自己打的、about 也可能被错挂到主人 QQ，两者都不配给
+  // 「一条没核实的猜测」永生豁免；2026-12-03 记忆投毒正是走的这两道口子。
+  if (m.status !== 'guess') {
+    if ((Number(m.importance) || 0) >= 0.65) return false
+    if (isOwnerMemory(m)) return false
+  }
 
   const step = clarityOf(m, now)
   if (step === 'trace') {

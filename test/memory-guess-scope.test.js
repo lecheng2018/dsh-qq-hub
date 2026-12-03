@@ -11,7 +11,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { memoryLine } from '../src/features/memory-core.js'
+import { memoryLine, shouldForget, clarityOf } from '../src/features/memory-core.js'
 import { collectSpeakers, resolveEntryAbout } from '../src/features/memory-extractor.js'
 
 const NOW = 1_800_000_000_000
@@ -105,4 +105,55 @@ test('resolveEntryAbout：脏输入不抛，缺 speakers 时按最保守口径',
   assert.equal(resolveEntryAbout(), '', '无参调用返回空串')
   assert.equal(resolveEntryAbout({ aboutText: 'OpenAI', qq: OWNER, chatId: `group:${GID}` }), '')
   assert.equal(resolveEntryAbout({ aboutText: '  OpenAI  ', qq: `0${OWNER}`, chatId: `group:${GID}` }), '', '带脏字符的 QQ 也要归一后判名')
+})
+
+// ---------------------------------------------------------------------------
+// 评审补刀：about_qq 本身也要可溯（事故形状 = 对象名留空/错挂 + about_qq 填主人）
+// ---------------------------------------------------------------------------
+
+test('resolveEntryAbout：对象名留空时，about_qq 必须是流水里真说过话的人', () => {
+  // 主人（OWNER）没有在这段流水里发言——模型却把条目挂到主人 QQ 上（#304 旧版会照收 → 永生）
+  const speakers = collectSpeakers(`群友乙(${PEER})：最新模型都有哪些\n我：现在主力就是 GPT-6 一家`)
+  assert.equal(resolveEntryAbout({
+    aboutText: '', qq: OWNER, chatId: `group:${GID}`, ownerName: '主人', ownerQQ: OWNER, botQQ: BOT, speakers,
+  }), '', '没写对象名 ≠ 免检：QQ 落不到真实发言人头上就不许挂')
+  // 同一条若给的是流水里确实说过话的人的号 → 照常落库
+  assert.equal(resolveEntryAbout({
+    aboutText: '', qq: PEER, chatId: `group:${GID}`, ownerName: '主人', ownerQQ: OWNER, botQQ: BOT, speakers,
+  }), PEER)
+})
+
+test('resolveEntryAbout：写了人名就必须挂这个人自己的号（归因错误不放行）', () => {
+  const speakers = collectSpeakers(GROUP_TRANSCRIPT)
+  assert.equal(resolveEntryAbout({
+    aboutText: '群友甲', qq: PEER, chatId: `group:${GID}`, ownerName: '主人', ownerQQ: OWNER, botQQ: BOT, speakers,
+  }), '', 'about 是群友甲、about_qq 却是群友乙——宁可留空按普通条目衰减')
+})
+
+test('resolveEntryAbout：「主人」称呼要配上真实主人 QQ 才落主人', () => {
+  const speakers = collectSpeakers(GROUP_TRANSCRIPT)
+  assert.equal(resolveEntryAbout({
+    aboutText: '主人', qq: OWNER, chatId: `group:${GID}`, ownerName: '主人', ownerQQ: OWNER, botQQ: BOT, speakers,
+  }), OWNER, '称呼+号都对 → 合法的主人事实')
+  assert.equal(resolveEntryAbout({
+    aboutText: '主人', qq: PEER, chatId: `group:${GID}`, ownerName: '主人', ownerQQ: OWNER, botQQ: BOT, speakers,
+  }), '', '称呼是主人但 about_qq 是别人的号 → 不落')
+})
+
+// ---------------------------------------------------------------------------
+// 评审补刀：guess 不得享受「主人相关 / importance 自评高」两道永生豁免
+// ---------------------------------------------------------------------------
+
+test('shouldForget/clarityOf：guess 挂主人名下、importance 自评再高也会淡出', () => {
+  const now = Date.now()
+  const old = now - 300 * 86400_000
+  const base = { source: 'auto', about: OWNER, ownerQQ: OWNER, importance: 0.8, at: old }
+  // 非 guess（旧口径）：主人相关/高重要性 → 永生保留
+  assert.equal(shouldForget(base, now), false, '没标 guess 时旧免疫不变')
+  assert.equal(clarityOf(base, now), 'clear', '主人重要记忆最差 clear（旧行为）')
+  // guess：两道豁免都失效，300 天后只剩印象 → 可遗忘
+  assert.equal(clarityOf({ ...base, status: 'guess' }, now), 'trace', 'guess 不吃 clear 保底')
+  assert.equal(shouldForget({ ...base, status: 'guess' }, now), true, 'guess 到期该忘就忘')
+  // guess 但非主人相关、低重要性：行为与旧版一致（本就会忘）
+  assert.equal(shouldForget({ source: 'auto', status: 'guess', importance: 0.4, at: old }, now), true)
 })

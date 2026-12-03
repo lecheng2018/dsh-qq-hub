@@ -108,20 +108,32 @@ export function collectSpeakers (transcript) {
  *
  * 新口径：about 只有在指向「这段流水里真实出现过的人」（或主人的称呼）时才落 QQ；
  * 指向产品/公司/模型名等第三方实体时留空——事实照样记，但按普通条目正常衰减，不再永生。
+ * 评审补刀（两道旁路）：①没写对象名时 about_qq 不再照收——事故形状正是「对象留空/写第三方名、
+ * about_qq 填主人 QQ」，QQ 号必须能落到流水里真实出现过的人头上；②写了人名但 QQ 对不上该人
+ * 在流水里的号——归因错误，同样不落，宁可留空按普通条目衰减。
  */
-export function resolveEntryAbout ({ aboutText = '', qq = '', chatId = '', ownerName = '主人', botQQ = '', speakers } = {}) {
+export function resolveEntryAbout ({ aboutText = '', qq = '', chatId = '', ownerName = '主人', ownerQQ = '', botQQ = '', speakers } = {}) {
   const name = String(aboutText || '').trim()
   const digits = String(qq || '').replace(/\D/g, '')
   const names = speakers?.names
   const qqByName = speakers?.qqByName
-  // 没写对象名 = 沿用旧口径；写了名字就必须是个「人」。
-  const isPersonRef = !name
-    || name === ownerName
-    || (names?.has?.(name) ?? false)
-    || (digits.length >= 5 && qqByName?.get?.(name) === digits)
-  if (!isPersonRef) return ''
-  if (digits.length >= 5 && digits !== String(botQQ)) return digits
-  if (String(chatId || '').startsWith('private:')) return String(chatId).slice(8)
+  const ownerNamed = Boolean(name) && name === ownerName
+  // 写了对象名就必须是个「人」：主人的称呼，或这段流水里真实出现过的人。
+  if (name && !ownerNamed && !(names?.has?.(name) ?? false)) return ''
+  if (digits.length >= 5 && digits !== String(botQQ)) {
+    const knownQqs = new Set(qqByName ? [...qqByName.values()] : [])
+    const ok = ownerNamed
+      ? digits === String(ownerQQ)
+      : name
+        ? (qqByName?.get?.(name) ?? '') === digits
+        : knownQqs.has(digits)
+    return ok ? digits : ''
+  }
+  // 没给可用 QQ 号：没写名字或写的是主人称呼，沿用旧口径「私聊兜底成聊天对方」；
+  // 具名的人没配上号 → 留空。
+  if (!name || ownerNamed) {
+    if (String(chatId || '').startsWith('private:')) return String(chatId).slice(8)
+  }
   return ''
 }
 
@@ -209,7 +221,7 @@ export function createMemoryExtractor({ dsh, getConfig, relatedTo, commit, isAct
         const qq = String(item.about_qq ?? '').replace(/\D/g, '')
         const about = resolveEntryAbout({
           aboutText, qq, chatId,
-          ownerName: cfg.ownerName || '主人', botQQ: cfg.botQQ, speakers,
+          ownerName: cfg.ownerName || '主人', ownerQQ: String(cfg.ownerQQ ?? ''), botQQ: cfg.botQQ, speakers,
         })
         const before = batch ? batch.length : 0
         const committed = await commit(item, { chatId, cfg, known, about, batch })
