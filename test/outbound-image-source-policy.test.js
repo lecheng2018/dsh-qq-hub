@@ -10,7 +10,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdtempSync, writeFileSync, rmSync, mkdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -134,4 +134,33 @@ test('P2 · 显式传 allowLocal: true 或通过模块发送桥发送本机图�
     const bridgeResult = await bridge.sendImage('private:1', pngPath)
     assert.ok(bridgeResult, '模块桥接 sendImage 必须成功')
   } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+// —— 审计整改 Batch 2（#293 review）：file:// URI 不再是本机闸的旁路；TOCTOU 收口 ——
+const SRC = (p) => readFileSync(new URL(p, import.meta.url), 'utf8')
+
+test('整改 S-2：file:///etc/passwd 经 allowLocal 也必须被目录闸拒绝', async () => {
+  const { outbound, sent } = outboundFixture()
+  const r = await outbound.sendImage('private:1', 'file:///etc/passwd', null, null, { allowLocal: true })
+  assert.equal(r, null, 'file:// 越界路径不能当图发')
+  assert.equal(sent.length, 0, '被拒的请求绝不能到达网关')
+})
+
+test('整改 S-2：豁免目录内的 file:// 正常发送（闸不误伤内部缓存）', async () => {
+  const dir = dataDir('imagegen')
+  mkdirSync(dir, { recursive: true })
+  const png = join(dir, 'probe-file.png')
+  writeFileSync(png, Buffer.from('89504e470d0a1a0a', 'hex'))
+  const { outbound, sent } = outboundFixture()
+  const r = await outbound.sendImage('private:1', 'file://' + png, null, null, { allowLocal: true })
+  assert.ok(r, '内部缓存的 file:// 应正常发送')
+  assert.match(JSON.stringify(sent[0]), /base64:\/\//)
+  rmSync(png, { force: true })
+})
+
+test('整改 S-2：TOCTOU 收口——hub.sendImage 校验后用 realPath 读盘（源码契约）', () => {
+  const SRC_OUT = SRC('../src/chat/outbound.js')
+  assert.match(SRC_OUT, /resolveLocalFileInput/, '识别绝对路径与 file:// 两种本机形态')
+  assert.match(SRC_OUT, /assertSendableFile\(getConfig\(\), localInput,[\s\S]{0,160}(realPath|= src)/, '取用校验后的真实路径')
+  const FILES = SRC('../src/chat/outbound-files.js')
+  assert.match(FILES, /if \(!roots\.length \|\| !insideRoots\(/, 'sendFile base64 重试分支：空允许目录 fail-closed')
 })

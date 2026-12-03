@@ -108,3 +108,33 @@ test('既有关键能力不回归（原附录/规则族抽样）', () => {
   allowed('npm run build')
   allowed('rm -rf ./node_modules', '相对路径项目目录')
 })
+
+// —— 审计整改 Batch 2（#293 review）：S-1 复核修正 ——
+test('整改1：载荷尾扫不得吃内层命令的 -c（反误报）', () => {
+  allowed('flock /tmp/l grep -c "rm -rf /" notes.txt', 'grep 的 -c 是计数开关，不是 flock 载荷')
+  allowed('runuser -u bob -- grep -c "rm -rf /" file.txt', '内层 grep -c 不是外层载荷')
+  allowed('su bob -c "grep -c rm /var/log/sys.log"', '载荷本身无害')
+})
+
+test('整改2：runuser -l 是无参开关，不得吞掉后面的 -c', () => {
+  blocked('runuser -l -c "sudo rm -rf /" bob')
+  blocked('runuser -l bob -c "rm -rf /"')
+})
+
+test('整改3：无空格的 <<< 内联载荷也要拆', () => {
+  blocked('bash <<<"rm -rf /"')
+  allowed('bash <<< "ls"', '内联无害载荷不误报')
+})
+
+test('整改4：包装器后面藏着 xargs 也要 fail-closed', () => {
+  blocked('sudo xargs rm -rf')
+  blocked('timeout 5 xargs -I{} rm -r /{}')
+  allowed('sudo xargs rm -f list.txt', '非递归照常放行')
+})
+
+test('整改回归锁：既有尾扫能力不丢', () => {
+  blocked('su bob -c "rm -rf /"')
+  blocked('flock /tmp/l rm -rf /')
+  blocked('flock -x /tmp/x.lock -c "rm -rf /"')
+  blocked('script -qc "rm -rf /" /dev/null')
+})

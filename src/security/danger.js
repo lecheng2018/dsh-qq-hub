@@ -198,7 +198,7 @@ const WRAPPER_OPTS_WITH_ARG = {
   // script 的 -c 载荷由 WRAPPER_PAYLOAD_OPTS 展开；位置参数（typescript 文件名）见下。
   script: new Set(['-E', '--log-in', '--log-out', '--log-timing']),
   su: new Set(['-s', '--shell', '-g', '--group', '-w', '--whitelisted-env', '-P', '--context']),
-  runuser: new Set(['-u', '--user', '-g', '--group', '-G', '--supp-group', '-s', '--shell', '-P', '--context', '-l', '--login']),
+  runuser: new Set(['-u', '--user', '-g', '--group', '-G', '--supp-group', '-s', '--shell', '-P', '--context']),
 }
 
 // 「选项值是一段要执行的命令」的包装器：env -S / script -c / su -c / runuser -c / flock -c。
@@ -214,6 +214,7 @@ const WRAPPER_PAYLOAD_OPTS = {
 const PAYLOAD_TAIL_NAMES = new Set(['script', 'su', 'runuser', 'flock'])
 // flock <file> cmd / chroot <newroot> cmd：选项之后先吃一个位置参数才是命令。
 const POSITIONAL_BEFORE_CMD = new Set(['flock', 'chroot'])
+let lastStripChain = []
 
 // shell 解释器名（审计 S-1 合并）：以前 inspectWords 里还有一份不带 /i、不含方言的
 // 内联正则，KSH/fish 直接漏。fish/mksh/yash/csh/tcsh 的 -c 都是「执行字符串」。
@@ -230,6 +231,9 @@ function commandWords (input) {
   // env -S 需要把 payload 拆回单词插进队列，所以这里用可重写的副本
   let words = input.slice()
   let i = 0
+  // 审计整改（#293 review）：记录本次剥掉的包装器名，供 xargs fail-closed
+  // 判断「执行链路里是否经过 xargs」（sudo xargs rm -rf 这类）。
+  lastStripChain = []
   while (i < words.length) {
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i])) { i++; continue }
     if (['if', 'then', 'elif', 'else', 'do', 'while', 'until', '!', '{'].includes(words[i])) { i++; continue }
@@ -237,10 +241,13 @@ function commandWords (input) {
     const optsWithArg = WRAPPER_OPTS_WITH_ARG[name]
     if (!optsWithArg) break
     i++
+    lastStripChain.push(name)
     let tailPayloadApplied = false
+    let dashSeen = false
     while (i < words.length && words[i].startsWith('-')) {
       const option = words[i++]
-      if (option === '--') break
+      // '--' 之后一切皆命令本体：载荷选项不可能出现在其后再当外层载荷（#293 反误报）
+      if (option === '--') { dashSeen = true; break }
       // 单字符选项可合并写法（如 -0n5、-c0）：取首字符判断是否需要消费下一个参数。
       // 但「值已内联」的形式（-n1、-I{}、--user=root）不能再吞掉后面的词，否则会把真正的命令吃掉。
       const eq = option.indexOf('=')
@@ -272,11 +279,19 @@ function commandWords (input) {
       if (!inlineValue && (optsWithArg.has(option) || optsWithArg.has(flag))) i++
     }
     // su bob -c "rm -rf /"：载荷选项排在位置参数（用户名）之后，或写成合并开关（-qc）。
-    if (PAYLOAD_TAIL_NAMES.has(name) && i < words.length) {
+    if (PAYLOAD_TAIL_NAMES.has(name) && i < words.length && !dashSeen) {
+      // 审计整改（#293 review）：尾扫要有边界——遇 '--' 即停；跳过包装器自身的一个
+      // 位置参数（su/runuser 用户名、flock 锁文件、script 输出文件）后，再遇到非选项词
+      // 就是内层命令名，它的 -c/-n 属内层语义（如 grep -c 计数），不得再当外层载荷（误报防线）。
       const payloadOpts2 = WRAPPER_PAYLOAD_OPTS[name]
+      let positionalSkipped = false
       for (let j = i; j < words.length; j += 1) {
         const w = String(words[j])
-        if (!w.startsWith('-') || w === '--') continue
+        if (w === '--') break
+        if (!w.startsWith('-')) {
+          if (!positionalSkipped) { positionalSkipped = true; continue }
+          break
+        }
         const eqw = w.indexOf('=')
         const flagw = w.startsWith('--')
           ? (eqw >= 0 ? w.slice(0, eqw) : w)
@@ -563,7 +578,7 @@ function inspectWords (input, depth) {
   // xargs fail-closed（审计 S-1）：目标由上一步输出/占位符供给时静态看不到参数边界，
   // 规则与 systemTarget 都漏——被拼命令带递归删除形态就兜底拦（S5 契约：目标可见时
   // 上面已按「递归删除根目录」拦下，这里只兜看不见目标的情况）；不带 -r/-R 的常规清理放行。
-  if (String(input[0] || '').split('/').pop() === 'xargs' && name === 'rm'
+  if ((String(input[0] || '').split('/').pop() === 'xargs' || lastStripChain.includes('xargs')) && name === 'rm'
     && args.some((arg) => arg === '--recursive' || (/^-[^-]/.test(String(arg)) && /[rR]/.test(String(arg))))) {
     return { label: 'xargs 拼接递归删除' }
   }
@@ -631,12 +646,17 @@ function inspectWords (input, depth) {
   if (SHELL_NAME.test(name)) {
     const script = shellCommandArg(args)
     if (script !== null) return inspectShell(script, depth + 1)
-    // here-string（审计 S-1）：bash <<< "rm -rf /" / sh 2<<< … ——字符串直接灌进解释器，
-    // 等价于 -c 载荷，必须拆开继续判定。
+    // here-string（审计 S-1 + #293 review）：bash <<< "rm -rf /" / sh 2<<< … 字符串直接灌进
+    // 解释器，等价 -c 载荷；分词会把无空格的 <<<"…" 粘成一个词，内联形态同样要拆。
     for (let k = 0; k < args.length; k += 1) {
-      if (!/^\d*<<<$/.test(String(args[k]))) continue
-      const payload = args[k + 1]
-      if (payload !== undefined) {
+      const a = String(args[k])
+      let payload
+      if (/^\d*<<<$/.test(a)) payload = args[k + 1]
+      else {
+        const inline = /^\d*<<<(.+)$/.exec(a)
+        if (inline) payload = inline[1]
+      }
+      if (payload !== undefined && payload !== '') {
         const danger = inspectShell(String(payload), depth + 1)
         if (danger) return danger
       }

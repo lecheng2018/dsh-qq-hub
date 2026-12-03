@@ -188,6 +188,11 @@ export function createMemoryLearning({
       return revise(target.id, x.text, x.importance)
     }
     if (op === 'outdated' && target) {
+      // 审计整改（#293 review）：outdated 与 update 同口径的显式同作用域校验——
+      // 不能把兜底交给 supersede 内部的 scope 回退（scopeFromChatId 推不出时传空串，
+      // supersede 会拿 target.scope 当新事实作用域，等于放行跨域改写）。
+      const expectedScope = String(scopeFromChatId(chatId) || '')
+      if (!expectedScope || String(target.scope || '') !== expectedScope) return false
       return supersede({
         oldId: target.id,
         text: x.text,

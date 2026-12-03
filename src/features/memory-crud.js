@@ -280,7 +280,8 @@ export function createMemoryCrud({ getConfig, log, session, indexCache, derived,
           const nextTags = normalizeTags(tags)
           return nextTags.length ? nextTags : normalizeTags(target.tags)
         })(),
-        importance: Math.max(0, Math.min(1, Number(importance ?? target.importance ?? 0.5))),
+        // 审计 M-1：群作用域替代产生的新事实同样钳权重（与 applyAdd 同口径）。
+        importance: Math.min(String(finalScope).startsWith('group:') ? 0.6 : 1, Math.max(0, Math.min(1, Number(importance ?? target.importance ?? 0.5)))),
         source,
         sourceId,
         chatId: chatId || target.chatId || '',

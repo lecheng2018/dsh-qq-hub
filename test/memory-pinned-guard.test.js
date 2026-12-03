@@ -151,3 +151,68 @@ test('提炼提示的相关条目列表标注作用域（防跨作用域改）',
   assert.match(rendered, /#a1 \[private:10000001\]/, '私聊条目要标 private 作用域')
   assert.match(rendered, /#b2 \[group:777\]/, '群条目要标 group 作用域')
 })
+
+// —— 审计整改 Batch 2（#293 review）：outdated 跨作用域漏洞与提示词中性表述 ——
+test('commitExtracted：outdated 跨作用域拒绝；scopeFromChatId 推不出作用域时不得回退放行', async () => {
+  const { createMemoryLearning } = await import('../src/features/memory-learning.js')
+  const noop = () => {}
+  const supCalls = []
+  const mk = (scopeFrom) => createMemoryLearning({
+    dsh: { get: () => null, llm: { async *stream() { yield { type: 'text-delta', text: '[]' } } } },
+    getConfig: () => ({ ownerQQ: OWNER, model: { provider: 'p', model: 'm' }, memory: { enabled: true } }),
+    hub: {}, log: { info: noop, warn: noop, debug: noop, error: noop },
+    isActive: () => true,
+    createGenerationSignal: () => ({ signal: new AbortController().signal, isValid: () => true, cleanup: noop }),
+    generationOf: () => ({ signal: { signal: new AbortController().signal, isValid: () => true }, cleanup: noop }),
+    load: () => ({ version: 1, items: [], profiles: {}, insights: {}, styles: {}, styleSources: {}, processed: {}, processedSources: {}, runs: {}, lastConsolidate: {}, extractionBatches: {} }),
+    save: noop,
+    mutate: (fn) => fn({ version: 1, items: [] }, (v) => v),
+    health: () => ({ ok: true }),
+    relatedTo: () => [],
+    add: () => ({ ok: true }),
+    addMany: () => ({ ok: true, added: 0, updated: 0, skipped: 0 }),
+    revise: () => true,
+    supersede: (p) => { supCalls.push(p); return { ok: true } },
+    invalidate: () => true,
+    invalidateMany: () => 0,
+    scopeFromChatId: scopeFrom,
+    listFor: () => [],
+    profileOf: () => null,
+    setDerivedProfile: () => true,
+    profileKeyOf: (qq, sc) => `${qq}@${sc}`,
+    insightsOf: () => [],
+    setDerivedInsights: noop,
+    styleOf: () => [],
+    setDerivedStyle: noop,
+    personKey: () => '',
+  })
+  const known = new Map([['p7', { id: 'p7', scope: `private:${OWNER}`, source: 'tool', text: '主人爱猫', about: '' }]])
+  // ① 群聊回合想 outdated 主人私聊条目 → 拒
+  const g = mk((c) => String(c || ''))
+  assert.equal(g.api.commitExtracted({ op: 'outdated', id: 'p7', text: '群里说的新事实' }, { chatId: 'group:777', cfg: {}, known, about: '' }), false)
+  assert.equal(supCalls.length, 0, '跨作用域 outdated 不该调 supersede')
+  // ② scopeFromChatId 推不出（空串）→ 也拒（旧实现把空 scope 交给 supersede 回退 target.scope 放行）
+  const e = mk(() => '')
+  assert.equal(e.api.commitExtracted({ op: 'outdated', id: 'p7', text: '来历不明' }, { chatId: 'weird', cfg: {}, known, about: '' }), false)
+  assert.equal(supCalls.length, 0, '作用域推不出时绝不能凭 target.scope 兜底放行')
+  // ③ 同作用域正常
+  const s = mk((c) => String(c || ''))
+  assert.equal(s.api.commitExtracted({ op: 'outdated', id: 'p7', text: '主人改爱狗了' }, { chatId: `private:${OWNER}`, cfg: {}, known, about: '' }), true)
+  assert.equal(supCalls.length, 1)
+})
+
+test('supersede：群作用域新建事实 importance 钳 ≤0.6（M-1 同口径回归锁）', () => {
+  const { crud, state } = crudHarness()
+  const g = crud.add({ text: '群里旧说法', scope: 'group:777', importance: 0.3 })
+  const sup = crud.supersede({ oldId: g.id, text: '群里新说法', importance: 0.99, scope: 'group:777' })
+  assert.equal(sup.ok, true)
+  const nu = state().items.find((m) => m.id === sup.id)
+  assert.ok(nu.importance <= 0.6, `supersede 群条目 importance=${nu.importance}`)
+})
+
+test('提炼提示词不得硬编码「来自主人私聊」（v2.1 M4 兼容），要中性作用域表述', async () => {
+  const { readFileSync } = await import('node:fs')
+  const src = readFileSync(new URL('../src/features/memory-extractor.js', import.meta.url), 'utf8')
+  assert.doesNotMatch(src, /只能引用来自主人私聊/, '跨作用域表述不能假定本次对话一定是主人私聊')
+  assert.match(src, /同一作用域/, '要有中性的同作用域约束表述')
+})

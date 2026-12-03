@@ -15,7 +15,7 @@ import { dataDir } from './store.js'
 import { registerSecretField } from './config.js'
 import { defineTool } from '../tools/tools.js'
 import { workspaceDirOf } from '../chat/workspace.js'
-import { assertSendableFile } from '../chat/outbound-files.js'
+import { assertSendableFile, resolveLocalFileInput } from '../chat/outbound-files.js'
 // M2-F：能力声明规划层与健康注册表（在现有装载流程上消费，不另起第二套模块系统）
 import { planModules, createModuleHealth } from './module-sdk.js'
 import { EnvironmentDetector } from '../runtime/environment-detector.js'
@@ -370,10 +370,10 @@ export function createModules({ ctx, core, getConfig, setConfig, logger, version
         : core.hub.sendText(String(msg.chatId), String(text ?? ''), msg.kind === 'group' ? msg.messageId : undefined),
       isOwner: (userId) => String(userId) === String(getConfig().ownerQQ),
       sendImage: (chatId, src, ...rest) => {
-        // 审计 S-2（2026-12-02）：api.sendImage 的本机绝对路径必须先过目录白名单
-        // （面板允许目录 + 内部缓存豁免），报错直接抛给模块，不让 /etc/passwd 当图发。
-        const s = String(src ?? '').trim()
-        if (s && isAbsolute(s)) assertSendableFile(getConfig(), s, { maxBytes: 10 * 1024 * 1024 })
+        // 审计 S-2 + 整改（#293 review）：api.sendImage 的本机输入（绝对路径与 file:// URI）
+        // 必须先过目录白名单（内部缓存豁免），报错直接抛给模块，不让 /etc/passwd 当图发。
+        const local = resolveLocalFileInput(String(src ?? ''))
+        if (local) assertSendableFile(getConfig(), local, { maxBytes: 10 * 1024 * 1024 })
         return core.hub.sendImage(String(chatId), src, rest[0], rest[1], { allowLocal: true, ...rest[2], sourceModuleId: rest[2]?.sourceModuleId || id })
       },
       sendSegments: (chatId, segs, note, opts) => core.hub.sendSegments(String(chatId), segs, note || `[${id}]`, { ...opts, sourceModuleId: opts?.sourceModuleId || id }),

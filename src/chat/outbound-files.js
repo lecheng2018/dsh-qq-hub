@@ -1,5 +1,6 @@
 import { readFileSync, existsSync, statSync, realpathSync } from 'node:fs'
 import { basename, resolve, relative, isAbsolute, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { parseChatKey } from './chat-key.js'
 import { workspaceDirOf } from './workspace.js'
 import { fetchImage } from '../core/net.js'
@@ -8,6 +9,24 @@ import { dataDir } from '../core/store.js'
 const FILE_TIMEOUT_MS = 120_000
 const FILE_BASE64_MAX = 30 * 1024 * 1024
 const isExternalFile = (src) => /^(https?:\/\/|base64:\/\/)/i.test(src)
+
+/**
+ * 识别「本机文件输入」并归一为绝对路径：裸绝对路径原样返回；file:// URI 解码成本地路径；
+ * http(s)/base64 与其它非本机形态返回 null（交回网络分支处理）。
+ * 审计整改（#293 review）：file:// 曾是目录闸的旁路（isAbsolute 判不住它），必须与
+ * 绝对路径走同一套 assertSendableFile；解码失败按 fail-closed 抛错。
+ */
+export function resolveLocalFileInput(src) {
+  const s = String(src ?? '').trim()
+  if (!s || isExternalFile(s)) return null
+  if (/^file:\/\//i.test(s)) {
+    try { return fileURLToPath(s) } catch (error) {
+      const e = new Error(`不合法的 file:// 地址：${error.message}`); e.statusCode = 400; throw e
+    }
+  }
+  if (isAbsolute(s) || /^[a-zA-Z]:[\\/]/.test(s)) return s
+  return null
+}
 const fileLabel = (name, src) => String(name || '').trim() || basename(src.split(/[?#]/)[0]) || '文件'
 
 /**
@@ -145,8 +164,9 @@ export function createOutboundFiles({ getConfig, log, outbox, sendSegments, capt
       }
       try {
         // 回退读盘前用已解析的真实路径再确认一次仍在白名单目录内（防校验后换软链接的 TOCTOU）
+        // 审计整改（#293 review）：允许目录解析为空时 fail-closed（与 assertSendableFile 同口径）。
         const roots = fileRootsOf(cfg)
-        if (roots.length && !insideRoots(realPath || src, roots)) throw new Error('这个文件不在允许发送的目录里（面板「聊天」页 → 发文件 可以加目录）')
+        if (!roots.length || !insideRoots(realPath || src, roots)) throw new Error('这个文件不在允许发送的目录里（面板「聊天」页 → 发文件 可以加目录）')
         const result = await callFile({ ...params, file: 'base64://' + readFileSync(realPath || src).toString('base64') })
         if (result === null) return null
         onStats?.('sent')
