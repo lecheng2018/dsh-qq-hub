@@ -147,7 +147,7 @@ function groupMsg(mid, text, { uid = '30001', atBot = false, groupId = '777', bo
   }
 }
 
-function makeCoreFixture({ groupOverrides = {}, brain } = {}) {
+function makeCoreFixture({ groupOverrides = {}, mergeOverrides, brain } = {}) {
   const seenPrompts = []
   const fake = createFakeDsh({
     brain: (msg) => {
@@ -174,7 +174,7 @@ function makeCoreFixture({ groupOverrides = {}, brain } = {}) {
     enabled: true,
     dryRun: false,
     allow: { private: ['10000001'], groups: ['777'] },
-    merge: { enabled: true, waitSec: 0.02, maxSec: 0.04, groupWaitSec: 0.02, groupMaxSec: 0.04 },
+    merge: { enabled: true, waitSec: 0.02, maxSec: 0.04, groupWaitSec: 0.02, groupMaxSec: 0.04, ...(mergeOverrides || {}) },
     security: { identityGuard: { enabled: false } },
     voice: { enabled: false, autoChance: 0 },
     stickers: { enabled: false, faces: false, autoChance: 0 },
@@ -250,5 +250,47 @@ test('端到端：interjectChance=0 时，被 @ 后仍允许同一人追问到 e
   // 第 3 条追问达到 engagedMaxReplies=2 上限，退场并拦截
   const q3 = await f.core.dispatchLegacyEvent(groupMsg(204, '还有呢', { uid: '30001', atBot: false }))
   assert.equal(q3.handled, 'group-pass')
+  assert.equal(f.sent.length, 3)
+})
+
+// ---------- partnerUids 收窄：只记真正叫到她的人（@ / 引用她的消息 / 唤醒词 / 戳一戳） ----------
+
+test('端到端：合并窗内纯摇号插话进来的 B 不获得追问粘性，触发者 A 仍获得', async () => {
+  const f = makeCoreFixture({
+    mergeOverrides: { groupWaitSec: 0.4, groupMaxSec: 3 },
+    groupOverrides: {
+      interests: ['游戏', '天气'],
+      interjectChance: 1,
+      minRelevance: 0.5,
+      activeWindowSec: 1, // 1 秒活跃窗：B 追问时入场批次已过期 → 常规通道必拒，只暴露粘性差异
+      minRecentMessages: 3,
+      cooldownSec: 0,
+      maxPerHour: 100,
+      burstMax: 100,
+    },
+  })
+  const first = f.core.dispatchLegacyEventSettled(groupMsg(301, '1+1', { uid: '30001', atBot: true }))
+  // D 先 @ 一条（must 触发者，同时凑活跃消息数），让 B 的摇号追问过闸进同一回合
+  const rd = await f.core.dispatchLegacyEvent(groupMsg(302, '游戏天气都不错', { uid: '30004', atBot: true }))
+  // B 没 @ 没唤醒词，仅在合并窗内靠摇号进同一回合（tail 含 D 的兴趣词 → 0.3+0.3=0.6 ≥ 0.5）
+  const rb = await f.core.dispatchLegacyEvent(groupMsg(303, '随便聊聊', { uid: '30002' }))
+  const r1 = await first
+  assert.equal(rd.turnId, r1.turnId, 'D 应合流进 A 的 must 回合')
+  assert.equal(rb.turnId, r1.turnId, 'B 应合流进 A 的 must 回合')
+  assert.equal(f.sent.length, 1, '合流回合只发一次')
+
+  await new Promise((r) => setTimeout(r, 1600)) // 越过 1 秒活跃窗：入场批次全部过期，tail 只剩追问本身
+
+  // B 的无 @ 追问：不叫她 + 活跃窗内消息不足 → 常规通道必拦（污染回归：修复前会走粘性放行）
+  const fb = await f.core.dispatchLegacyEvent(groupMsg(304, '那我呢', { uid: '30002' }))
+  assert.equal(fb.handled, 'group-pass', `非触发者不该有粘性（实际 ${JSON.stringify(fb)}）`)
+
+  // D（戳一戳触发者，路由器改写为 at 段）的无 @ 追问：属于叫过她的人 → 粘性放行
+  const fd = await f.core.dispatchLegacyEventSettled(groupMsg(305, '我刚戳你是想问', { uid: '30004' }))
+  assert.equal(fd.handled, 'offered', `戳一戳触发者应有粘性（实际 ${JSON.stringify(fd)}）`)
+
+  // A 的无 @ 追问：must 触发者 → 粘性照常放行
+  const fa = await f.core.dispatchLegacyEventSettled(groupMsg(306, '为什么＝2', { uid: '30001' }))
+  assert.equal(fa.handled, 'offered')
   assert.equal(f.sent.length, 3)
 })

@@ -70,6 +70,7 @@ import { createSessionLifecycle } from './core/session-lifecycle.js'
 import { createPromptContext } from './core/prompt-context.js'
 import { createToolsMount } from './core/tools-mount.js'
 import { aclMsgFromInbound, textOfSegments, segmentsToContent } from './core/inbound-prep.js'
+import { policyFor } from '../chat/group-policy.js'
 import { createInboundHydration } from '../chat/inbound-hydration.js'
 
 /**
@@ -1182,9 +1183,33 @@ export function createModularCore({
       }
       // 这一轮真正进模型的用户原话：投递、线索、关系信号三处都用同一份（不再各算一次）。
       const turnUserText = textOfSegments(io.members.flatMap((m) => m.segments || []))
-      const partnerUids = inGroup
-        ? [...new Set((io.members || []).map((m) => String(m?.sender?.userId || '').trim()).filter(Boolean))]
-        : []
+      // partnerUids 只记「叫过她的人」（@ / 引用她的消息 / 唤醒词，与 group-state 语义一致）：
+      // 合并窗里纯摇号插话进来的成员不算对话对象，免得蹭走被叫醒后的追问粘性并吃掉连聊预算。
+      // 戳一戳在入站路由器里已被改写成 at 段，天然按 @ 命中。
+      let partnerUids = []
+      if (inGroup) {
+        const selfQQ = String(getConfig().botQQ || '')
+        const wakeWords = (policyFor(getConfig().group, getConfig().group?.overrides, chat.groupId).wakeWords || []).filter(Boolean)
+        const isTriggerMember = async (m) => {
+          const uid = String(m?.sender?.userId || '').trim()
+          if (!uid || uid === selfQQ) return false
+          const segments = m?.segments || []
+          if (segments.some((s) => s?.type === 'at' && String(s?.data?.qq || '') === selfQQ)) return true
+          const rid = replyIdOf(m)
+          if (rid) {
+            const q = await quotedInfo(rid, turn.chatKey)
+            if (q?.ok && q.isBot) return true
+          }
+          const t = textOfSegments(segments)
+          return wakeWords.some((w) => t.includes(w))
+        }
+        const flags = await Promise.all((io.members || []).map(isTriggerMember))
+        partnerUids = [...new Set((io.members || []).filter((_, i) => flags[i]).map((m) => String(m?.sender?.userId || '')).filter(Boolean))]
+        // must 回合必然有触发者；引用水合失败等极端情况用 lead 成员兜底，别把整轮粘性静默丢掉
+        if (!partnerUids.length && turnMode === 'must' && io.members?.[0]?.sender?.userId) {
+          partnerUids = [String(io.members[0].sender.userId)]
+        }
+      }
       try {
         let delivered = null
         try {
