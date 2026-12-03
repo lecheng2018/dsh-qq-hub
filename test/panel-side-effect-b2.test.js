@@ -169,8 +169,8 @@ test('T2.2：distill 扩展 10 条写/LLM 路由 sideEffect: true，只读路由
 })
 
 // —— 审计 S-3：全仓路由门禁扫描 ——
-// 所有 api.route 注册必须显式声明 sideEffect（或 method:'GET'）；唯一豁免是并行线
-// 禁改的 group-admin。另抽查关键写/读接口的声明方向正确（防止无脑全 true/false）。
+// 所有 api.route 注册必须显式声明 sideEffect（或 method:'GET'）；
+// 另抽查关键写/读接口的声明方向正确（防止无脑全 true/false）。
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
@@ -206,7 +206,7 @@ function scanRouteCalls (dir) {
   return out
 }
 
-test('S-3 全仓扫描：api.route 声明率 100%（仅 group-admin 并行线豁免）', () => {
+test('S-3 全仓扫描：api.route 声明率 100%', () => {
   const all = [...scanRouteCalls('../src/modules'), ...scanRouteCalls('../extensions')]
   assert.ok(all.length >= 80, `应扫到全部模块路由注册，实际 ${all.length}`)
   const undeclared = all
@@ -214,7 +214,7 @@ test('S-3 全仓扫描：api.route 声明率 100%（仅 group-admin 并行线豁
     // 相对化锚定仓库根（import.meta.url 上跳两级）：CI workspace 路径形如
     // runner/_work/<repo>/<repo>，按目录名正则裁剪会裁错层导致断言字符串对不上
     .map(({ file, call }) => `${file.slice(REPO_ROOT.length)} ${(call.match(/api\.route\(\s*'([^']+)'/) || [])[1] || '?'}`)
-  assert.deepEqual(undeclared, ['src/modules/group-admin/index.js /groups/roles'], '除并行线豁免外不得有未声明路由')
+  assert.deepEqual(undeclared, [], '所有内置与扩展 api.route 都必须显式声明 sideEffect 或 method')
 })
 
 test('S-3 全仓扫描：关键写/读接口方向抽查（防一刀切）', () => {
@@ -227,7 +227,7 @@ test('S-3 全仓扫描：关键写/读接口方向抽查（防一刀切）', () 
   for (const w of ['/memory-privacy/clear-main', '/voice/test', '/token-usage/reset', '/diary/run', '/qzone/delete', '/sticker/upload', '/memory/delete', '/voice/install']) {
     assert.equal(declOf(w), true, `${w} 必须声明为副作用`)
   }
-  for (const r of ['/memories', '/token-usage', '/voice/asr-status', '/diary/friends', '/memory/recalls', '/memory-privacy/list', '/diary/history']) {
+  for (const r of ['/memories', '/token-usage', '/voice/asr-status', '/diary/friends', '/memory/recalls', '/memory-privacy/list', '/diary/history', '/groups/roles']) {
     assert.equal(declOf(r), false, `${r} 应声明只读`)
   }
 })
