@@ -271,7 +271,11 @@ function normalizeGroup(c) {
   if (!isObj(g.webQa)) g.webQa = {}
   g.webQa.enabled = bool(g.webQa.enabled, false)
   g.webQa.perHour = Math.round(num(g.webQa.perHour, 6, 0, 60))
+  g.webQa.perTurn = Math.round(num(g.webQa.perTurn, 2, 1, 3))
   g.webQa.timeoutMs = Math.round(num(g.webQa.timeoutMs, 15000, 3000, 60000))
+  if (!isObj(g.webQa.factGuard)) g.webQa.factGuard = {}
+  g.webQa.factGuard.enabled = bool(g.webQa.factGuard.enabled, true)
+  g.webQa.factGuard.mode = g.webQa.factGuard.mode === 'log' ? 'log' : 'guard'
 }
 
 function normalizeMergeAndReply(c) {
