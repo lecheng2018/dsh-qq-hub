@@ -269,14 +269,14 @@ test('端到端：合并窗内纯摇号插话进来的 B 不获得追问粘性�
       burstMax: 100,
     },
   })
-  const first = f.core.dispatchLegacyEventSettled(groupMsg(301, '1+1', { uid: '30001', atBot: true }))
-  // D 先 @ 一条（must 触发者，同时凑活跃消息数），让 B 的摇号追问过闸进同一回合
-  const rd = await f.core.dispatchLegacyEvent(groupMsg(302, '游戏天气都不错', { uid: '30004', atBot: true }))
-  // B 没 @ 没唤醒词，仅在合并窗内靠摇号进同一回合（tail 含 D 的兴趣词 → 0.3+0.3=0.6 ≥ 0.5）
-  const rb = await f.core.dispatchLegacyEvent(groupMsg(303, '随便聊聊', { uid: '30002' }))
-  const r1 = await first
-  assert.equal(rd.turnId, r1.turnId, 'D 应合流进 A 的 must 回合')
-  assert.equal(rb.turnId, r1.turnId, 'B 应合流进 A 的 must 回合')
+  // A 与 D/B 在同一 tick 连发：保证开窗（groupWaitSec）内的合流不受调度抖动影响
+  const pA = f.core.dispatchLegacyEvent(groupMsg(301, '1+1', { uid: '30001', atBot: true }))
+  const pD = f.core.dispatchLegacyEvent(groupMsg(302, '游戏天气都不错', { uid: '30004', atBot: true }))
+  const pB = f.core.dispatchLegacyEvent(groupMsg(303, '随便聊聊', { uid: '30002' }))
+  const [ra, rd, rb] = await Promise.all([pA, pD, pB])
+  assert.equal(rd.turnId, ra.turnId, 'D 应合流进 A 的 must 回合')
+  assert.equal(rb.turnId, ra.turnId, 'B 应合流进 A 的 must 回合')
+  await f.core.controller.waitForTurn(ra.turnId) // 合流回合执行完（一次投递）
   assert.equal(f.sent.length, 1, '合流回合只发一次')
 
   await new Promise((r) => setTimeout(r, 1600)) // 越过 1 秒活跃窗：入场批次全部过期，tail 只剩追问本身
@@ -285,7 +285,7 @@ test('端到端：合并窗内纯摇号插话进来的 B 不获得追问粘性�
   const fb = await f.core.dispatchLegacyEvent(groupMsg(304, '那我呢', { uid: '30002' }))
   assert.equal(fb.handled, 'group-pass', `非触发者不该有粘性（实际 ${JSON.stringify(fb)}）`)
 
-  // D（戳一戳触发者，路由器改写为 at 段）的无 @ 追问：属于叫过她的人 → 粘性放行
+  // D 的无 @ 追问：D 以 @ 触发过（与戳一戳被路由器改写成 at 段同判定路径）→ 粘性放行
   const fd = await f.core.dispatchLegacyEventSettled(groupMsg(305, '我刚戳你是想问', { uid: '30004' }))
   assert.equal(fd.handled, 'offered', `戳一戳触发者应有粘性（实际 ${JSON.stringify(fd)}）`)
 
@@ -293,4 +293,30 @@ test('端到端：合并窗内纯摇号插话进来的 B 不获得追问粘性�
   const fa = await f.core.dispatchLegacyEventSettled(groupMsg(306, '为什么＝2', { uid: '30001' }))
   assert.equal(fa.handled, 'offered')
   assert.equal(f.sent.length, 3)
+})
+
+test('端到端：戳一戳（改写为 at 段）算触发者，短窗内保留追问粘性', async () => {
+  const f = makeCoreFixture({
+    mergeOverrides: { groupWaitSec: 0.4, groupMaxSec: 3 },
+    groupOverrides: {
+      interests: ['游戏', '天气'],
+      interjectChance: 1,
+      minRelevance: 0.5,
+      activeWindowSec: 60,
+      minRecentMessages: 1,
+      cooldownSec: 120, // 常规插话通道锁死：放行只能来自粘性
+      maxPerHour: 100,
+      burstMax: 100,
+    },
+  })
+  const pA = f.core.dispatchLegacyEvent(groupMsg(501, '1+1', { uid: '30001', atBot: true }))
+  const poke = { post_type: 'notice', notice_type: 'notify', sub_type: 'poke', self_id: 20000002, group_id: 777, user_id: 30003, sender_id: 30003, target_id: 20000002, time: Math.floor(Date.now() / 1000) }
+  const rp = await f.core.dispatchLegacyEvent(poke)
+  const ra = await pA
+  assert.equal(rp.turnId, ra.turnId, '戳一戳应合流进 A 的 must 回合')
+  await f.core.controller.waitForTurn(ra.turnId) // 等合流回合投递完成：粘性账本要投递后才写入
+
+  // C 的无 @ 追问：戳一戳在路由器里被改写成 at 段 → C 属于叫过她的人，走粘性（不走冷却）
+  const fc = await f.core.dispatchLegacyEventSettled(groupMsg(502, '我刚戳你是想问', { uid: '30003' }))
+  assert.equal(fc.handled, 'offered', `戳一戳触发者应有粘性（实际 ${JSON.stringify(fc)}）`)
 })
