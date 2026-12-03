@@ -33,6 +33,12 @@
 
 import { execFileSync } from 'node:child_process'
 import { readFileSync, existsSync } from 'node:fs'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+// 仓库根锚定（审计整改 #292 review）：--tree 的 git 查询与读文件都相对 ROOT，
+// 不再依赖调用方 CWD（口径对齐 scripts/pii-scan.mjs）。
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 import { isFakeNumber, loadAllowlist } from './pii-scan.mjs'
 
 const DEFAULT_MIN = 8
@@ -109,10 +115,10 @@ for (const f of files) {
 // --tree：扫全仓受版本控制的文件（git ls-files，口径同 pii-scan --tree）。
 // 二进制（首块含 \0）与 .pii-allowlist 自身跳过：豁免台账本来就写着字面量。
 if (tree) {
-  allowSet = loadAllowlist()
+  allowSet = loadAllowlist(join(ROOT, '.pii-allowlist'))
   let listing = ''
   try {
-    listing = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
+    listing = execFileSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
   } catch (error) {
     console.error(`git ls-files 失败：${error?.message || error}`)
     process.exit(2)
@@ -121,12 +127,12 @@ if (tree) {
   let scanned = 0
   for (const rel of tracked) {
     let buf
-    try { buf = readFileSync(rel) } catch { continue } // ls-files 与工作区竞态/权限：跳过
+    try { buf = readFileSync(join(ROOT, rel)) } catch { continue } // ls-files 与工作区竞态/权限：跳过
     if (buf.includes(0)) continue // 二进制
     scanned += 1
     scanText(rel, buf.toString('utf8'), true)
   }
-  console.log(`--tree：已扫描 ${scanned} 个受版本控制文件（假号形态与 .pii-allowlist 放行）`)
+  if (!json) console.log(`--tree：已扫描 ${scanned} 个受版本控制文件（假号形态与 .pii-allowlist 放行）`)
 }
 
 for (const range of ranges) {

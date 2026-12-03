@@ -40,7 +40,11 @@ export default [
     ],
   },
   {
-    files: ['src/**/*.js'],
+    // 审计整改（#292 review）：src 下的 .mjs 模板也进规则面；
+    // panel.js 排除在外——它由下方 PANEL 块管（浏览器注入全局），
+    // 不能在这里顺手继承 globals.node 再被合并进面板块。
+    files: ['src/**/*.js', 'src/**/*.mjs'],
+    ignores: ['src/modules/**/panel.js'],
     languageOptions: NODE_MODULE_OPTS,
     rules: BASE_RULES,
   },

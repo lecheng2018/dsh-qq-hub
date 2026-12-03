@@ -20,7 +20,10 @@ async function loadTiebaReader () {
     return (await import('../extensions/tieba-reader/index.mjs')).default
   } catch (err) {
     if (process.env.CI) throw new Error(`CI 上 tieba-reader 导入失败（扩展依赖必须安装）：${err.message}`, { cause: err })
-    return null
+    // 审计整改（#292 review）：只有「扩展依赖没装」才允许本地 skip；
+    // 语法错误/运行期抛错是真问题，必须原样炸出来，不许被 skip 掩盖。
+    if (err?.code === 'ERR_MODULE_NOT_FOUND') return null
+    throw err
   }
 }
 
