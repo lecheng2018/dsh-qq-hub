@@ -75,8 +75,13 @@ export function createHttpKit({ ctx, prefix, getConfig = () => ({}), isAuthorize
         s += c
       }
     } catch (error) {}
-    if (tooBig) throw new Error('请求体太大了（最多 2MB）')
-    try { return JSON.parse(s || '{}', (k, v) => (k === '__proto__' || k === 'constructor' || k === 'prototype') ? undefined : v) } catch (error) { return {} }
+    // 审计 C-2（2026-12-02）：超限与畸形 JSON 不再吞成 200/{}——readBody 抛带
+    // statusCode 的错误，由 answer() 翻成 413/400。空请求体维持老语义按 {} 处理。
+    if (tooBig) { const error = new Error('请求体太大了（最多 2MB）'); error.statusCode = 413; throw error }
+    if (!s.trim()) return {}
+    try { return JSON.parse(s, (k, v) => (k === '__proto__' || k === 'constructor' || k === 'prototype') ? undefined : v) } catch (error) {
+      const e = new Error('请求体不是合法的 JSON'); e.statusCode = 400; throw e
+    }
   }
   /** 原样读请求体（上传大文件用），超过 max 字节就报错。 */
   const readRaw = async (req, max) => {
@@ -93,12 +98,22 @@ export function createHttpKit({ ctx, prefix, getConfig = () => ({}), isAuthorize
   const query = (req) => {
     try { return Object.fromEntries(new URL(req.url, 'http://x').searchParams) } catch (error) { return {} }
   }
+  // 审计 C-2（2026-12-02）：业务返回值/异常里的显式 HTTP 码（400–599 整数）才换算成
+  // 状态码；没给就是 200——needConfirm、/save 部分成功这类 ok:false 不能被误伤。
+  const httpStatus = (value) => {
+    if (!value || typeof value !== 'object') return null
+    const raw = value.statusCode !== undefined ? value.statusCode : value.code
+    const n = Number(raw)
+    return Number.isInteger(n) && n >= 400 && n <= 599 ? n : null
+  }
   const answer = async (res, fn) => {
     try {
       const r = await fn()
-      if (r !== undefined) send(res, 200, r)
+      if (r !== undefined) send(res, httpStatus(r) || 200, r)
     } catch (error) {
-      send(res, 200, { ok: false, message: redact(String(error && error.message ? error.message : error)) })
+      // 异常按 statusCode 回 4xx/5xx（readBody 的 400/413 走这里）；裸异常兜底 500，
+      // 不再伪装成 200 让面板把服务端故障当业务失败。
+      send(res, httpStatus(error) || 500, { ok: false, message: redact(String(error && error.message ? error.message : error)) })
     }
   }
   // 核心自己的接口登记成精确路径；模块的接口都走一个前缀路由，请求进来再查表

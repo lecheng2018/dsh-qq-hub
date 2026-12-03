@@ -1292,7 +1292,10 @@ var API = apiBaseFrom(typeof document !== "undefined" && document.baseURI ? docu
 var readJson = (r) => r.text().then((text) => {
   try {
     const data = JSON.parse(text);
-    if (data && typeof data === "object") return data;
+    if (data && typeof data === "object") {
+      if (r.ok === false && data.status === void 0) data.status = r.status;
+      return data;
+    }
   } catch (e) {
   }
   const snippet = String(text || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 140);
@@ -3057,6 +3060,15 @@ function SpeakUp({ st, draft, setDraft, toast }) {
 }
 
 // client/src/views/modules.js
+async function saveCfg(st, body, toast, reload) {
+  const r = await post("/save", { ...body, rev: st && st.saveRev });
+  if (r && (r.code === "stale" || r.status === 409)) {
+    toast("配置刚在别处保存过，已刷新到最新，请重新点一下", "err");
+    await reload();
+    return null;
+  }
+  return r;
+}
 function LocalApi({ draft, setDraft, toast }) {
   const f = useField(draft, setDraft);
   const [st, setSt] = useState(null);
@@ -3098,12 +3110,13 @@ var MOD_STATE = (m) => {
   if (m.running === "builtin") return { cls: "", text: "在跑" };
   return { cls: "err", text: m.error ? "没加载成功" : "没在跑" };
 };
-function ModuleRow({ m, draft, setModules, toast, reload, compact = false }) {
+function ModuleRow({ m, st, draft, setModules, toast, reload, compact = false }) {
   const s = MOD_STATE(m);
   const [open, setOpen] = useState(false);
   const [detail, setDetail] = useState(!compact);
   const setMod = async (patch) => {
-    const r = await post("/save", { modules: { [m.id]: { ...(draft.modules || {})[m.id] || {}, ...patch } } });
+    const r = await saveCfg(st, { modules: { [m.id]: { ...(draft.modules || {})[m.id] || {}, ...patch } } }, toast, reload);
+    if (!r) return;
     if (r.ok === false) return toast(r.message, "err");
     toast(patch.enabled === false ? `「${m.name}」关掉了` : patch.enabled ? `「${m.name}」打开了` : "好了", "ok");
     setModules(r.modules);
@@ -3199,7 +3212,8 @@ function Market({ st, toast, reload }) {
   }, [busy]);
   const enabled = st.config?.modules?.market?.enabled === true;
   const toggle = async (v) => {
-    const r = await post("/save", { modules: { market: { enabled: v } } });
+    const r = await saveCfg(st, { modules: { market: { enabled: v } } }, toast, reload);
+    if (!r) return r;
     toast(v ? "模块市场开了" : "模块市场关了", "ok");
     reload();
     load();
@@ -3207,7 +3221,8 @@ function Market({ st, toast, reload }) {
   };
   const saveProxy = async () => {
     const wanted = httpProxy.trim();
-    const r = await post("/save", { modules: { market: { httpProxy: wanted } } });
+    const r = await saveCfg(st, { modules: { market: { httpProxy: wanted } } }, toast, reload);
+    if (!r) return;
     const saved = r.config?.modules?.market?.httpProxy || "";
     setHttpProxy(saved);
     toast(wanted && !saved ? "代理地址不合法，已清空" : "市场代理已保存", wanted && !saved ? "err" : "ok");
@@ -3217,7 +3232,8 @@ function Market({ st, toast, reload }) {
   };
   const saveSources = async () => {
     const wanted = indexText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-    const r = await post("/save", { modules: { market: { indexUrls: wanted } } });
+    const r = await saveCfg(st, { modules: { market: { indexUrls: wanted } } }, toast, reload);
+    if (!r) return;
     const saved = r.config?.modules?.market?.indexUrls || [];
     setIndexText(saved.join("\n"));
     const filtered = wanted.length !== saved.length;
@@ -3368,7 +3384,7 @@ function Modules({ st, draft, toast, reload }) {
     } catch {
     }
   };
-  const props = { draft, setModules, toast, reload: () => {
+  const props = { st, draft, setModules, toast, reload: () => {
     reload();
     load();
   } };
@@ -3397,7 +3413,8 @@ function Modules({ st, draft, toast, reload }) {
       toast(r.message);
     } }, "重新检查")),
     /* @__PURE__ */ h(Row, { label: "安全模式", hint: "打开后你写的模块一个都不加载，内置的全部恢复。出了问题先开它，看是不是你的模块引起的。" }, /* @__PURE__ */ h(Switch, { on: st.config.safeMode, onChange: async (v) => {
-      const r = await post("/save", { safeMode: v });
+      const r = await saveCfg(st, { safeMode: v }, toast, reload);
+      if (!r) return;
       toast(v ? "安全模式开了：只跑内置模块" : "安全模式关了", "ok");
       setModules(r.modules);
       reload();
@@ -3440,7 +3457,7 @@ var PanelBoundary = class extends React.Component {
     return this.state.error ? /* @__PURE__ */ h("div", { className: "ab-note err" }, "这个模块的面板出错了：", String(this.state.error && this.state.error.message || this.state.error)) : this.props.children;
   }
 };
-function ExtPanel({ m, settings, draftSettings, setSettings, toast, reload, draft, setDraft }) {
+function ExtPanel({ m, st, settings, draftSettings, setSettings, toast, reload, draft, setDraft }) {
   const [Comp, setComp] = useState(null);
   const [err, setErr] = useState("");
   useEffect(() => {
@@ -3462,7 +3479,8 @@ function ExtPanel({ m, settings, draftSettings, setSettings, toast, reload, draf
   if (err) return /* @__PURE__ */ h("div", { className: "ab-note err" }, "面板加载失败：", err);
   if (!Comp) return /* @__PURE__ */ h(Empty, { icon: "⏳", text: "加载中…" });
   const save = async (patch) => {
-    const r = await post("/save", { ext: { [m.id]: patch } });
+    const r = await saveCfg(st, { ext: { [m.id]: patch } }, toast, reload);
+    if (!r) return;
     toast(r.ok === false ? r.message : "保存好了", r.ok === false ? "err" : "ok");
     reload();
   };
@@ -3485,7 +3503,7 @@ function ExtPage({ st, draft, setDraft, toast, reload, mod, embedded }) {
     if (s.type === "password") return f.text(p, { type: "password", placeholder: getPath(draft, p + "Set") ? "已保存（不改就留空）" : s.placeholder || "" });
     return f.text(p, { placeholder: s.placeholder });
   };
-  return /* @__PURE__ */ h("div", { className: "ab-grid" }, (m.settings || []).length || (m.errors || []).length || !m.panel ? /* @__PURE__ */ h(Card, { title: m.name, desc: m.description, right: /* @__PURE__ */ h("span", { className: "ab-badge mine" }, embedded ? "扩展模块 · " + m.id : m.id) }, (m.settings || []).map((s) => /* @__PURE__ */ h(Row, { key: s.key, label: s.label || s.key, hint: s.hint }, field(s))), (m.settings || []).length ? /* @__PURE__ */ h("div", { className: "ab-small ab-muted" }, "改完点下面的「保存设置」。") : null, (m.errors || []).length ? /* @__PURE__ */ h("div", { className: "ab-note err", style: { marginTop: 8 } }, "最近的报错：", m.errors[0].message) : null) : null, m.panel ? /* @__PURE__ */ h(ExtPanel, { m, settings, draftSettings, setSettings, toast, reload, draft, setDraft }) : null);
+  return /* @__PURE__ */ h("div", { className: "ab-grid" }, (m.settings || []).length || (m.errors || []).length || !m.panel ? /* @__PURE__ */ h(Card, { title: m.name, desc: m.description, right: /* @__PURE__ */ h("span", { className: "ab-badge mine" }, embedded ? "扩展模块 · " + m.id : m.id) }, (m.settings || []).map((s) => /* @__PURE__ */ h(Row, { key: s.key, label: s.label || s.key, hint: s.hint }, field(s))), (m.settings || []).length ? /* @__PURE__ */ h("div", { className: "ab-small ab-muted" }, "改完点下面的「保存设置」。") : null, (m.errors || []).length ? /* @__PURE__ */ h("div", { className: "ab-note err", style: { marginTop: 8 } }, "最近的报错：", m.errors[0].message) : null) : null, m.panel ? /* @__PURE__ */ h(ExtPanel, { m, st, settings, draftSettings, setSettings, toast, reload, draft, setDraft }) : null);
 }
 
 // client/src/views/memory.js
@@ -4618,6 +4636,27 @@ function Wizard({ st, draft, setDraft, save, toast, reload, onClose }) {
   )));
 }
 
+// client/src/domain/config-rebase.js
+var isPlainObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+function rebaseDraft(oldConfig, draft, serverConfig) {
+  const out = structuredClone(serverConfig ?? {});
+  mergeUserChanges(oldConfig, draft, out);
+  return out;
+}
+function mergeUserChanges(base, mine, into) {
+  if (!mine || typeof mine !== "object") return;
+  for (const key2 of Object.keys(mine)) {
+    const before = base ? base[key2] : void 0;
+    const value = mine[key2];
+    if (JSON.stringify(before) === JSON.stringify(value)) continue;
+    if (isPlainObj(before) && isPlainObj(value) && isPlainObj(into[key2])) {
+      mergeUserChanges(before, value, into[key2]);
+    } else {
+      into[key2] = structuredClone(value);
+    }
+  }
+}
+
 // client/src/shell/page.js
 function QQHubPage() {
   useStyle();
@@ -4637,6 +4676,7 @@ function QQHubPage() {
   const rootRef = useRef(null);
   const toastTimer = useRef(null);
   const revRef = useRef(0);
+  const saveRevRef = useRef(null);
   const aliveRef = useRef(true);
   const dirtyRef = useRef(false);
   const saveRef = useRef(null);
@@ -4657,6 +4697,7 @@ function QQHubPage() {
       return;
     }
     setErr("");
+    if (r.saveRev !== void 0) saveRevRef.current = r.saveRev;
     const json = JSON.stringify(r);
     if (stJsonRef.current === json) return;
     stJsonRef.current = json;
@@ -4711,7 +4752,20 @@ function QQHubPage() {
   const save = async (override) => {
     const body2 = override || draft;
     revRef.current += 1;
-    const r = await post("/save", body2);
+    const r = await post("/save", { ...body2, rev: saveRevRef.current });
+    if (r && typeof r.saveRev === "number") saveRevRef.current = r.saveRev;
+    if (r && (r.code === "stale" || r.status === 409)) {
+      const staleBase = st && st.config;
+      const hadLocalEdits = dirtyRef.current;
+      toast("配置刚在别处保存过，已刷新并保留你改过的字段，请确认后重新保存", "err");
+      await reload();
+      if (hadLocalEdits && staleBase) {
+        const fresh = stJsonRef.current ? JSON.parse(stJsonRef.current) : null;
+        const merged = rebaseDraft(staleBase, body2, fresh && fresh.config || staleBase);
+        setDraft(clone(merged));
+      }
+      return false;
+    }
     if (r.ok === false) {
       toast(r.message || "保存失败", "err");
       return false;

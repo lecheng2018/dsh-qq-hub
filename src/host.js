@@ -352,7 +352,7 @@ export function apply(ctx) {
     approvals: createApprovalRegistry({
       deliver: (chatId, text) => hub.sendText(chatId, text, undefined, [], undefined),
       ownerQQ: () => getConfig().ownerQQ,
-      timeoutMs: Number(getConfig().admin?.approvalTimeoutMs) || 60_000,
+      timeoutMs: Number(getConfig().admin?.approvalTimeoutMs) || 180_000, // 审计 C-4：60s 太急（主人常在忙），抬到 180s；卡片秒数动态渲染
       log: logger.child('approvals'),
     }),
   }

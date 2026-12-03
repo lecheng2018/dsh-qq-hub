@@ -177,14 +177,34 @@ export function parseUserAnswer(text, question) {
  * 创建提问登记器与状态机
  */
 export function createQuestionRegistry({ deliver, ownerQQ, timeoutMs = 300_000, log } = {}) {
-  // chatId → { questions, resolve, reject, timer, createdAt, sessionId }
+  // chatId → entry[]。审计 C-4（2026-12-02）：同一聊天的并发提问按 (chatId, sessionId)
+  // 排队 FIFO，后到的提问不再顶掉先到的（旧实现新 ask 直接 cancel 旧 entry，
+  // 两个并行回合互相取消，谁都得不着答案）；回复按队头消费。
   const pending = new Map()
+
+  function queueOf(chatId) {
+    return pending.get(chatId) || []
+  }
+
+  function removeEntry(chatId, entry) {
+    const arr = pending.get(chatId)
+    if (!arr) return
+    const next = arr.filter((e) => e !== entry)
+    if (next.length) pending.set(chatId, next)
+    else pending.delete(chatId)
+  }
+
+  /** 审计整改（#294 review）：队头让位后激活新的队头（发卡 + 起计时）。 */
+  function activateHead(chatId) {
+    const next = queueOf(chatId)[0]
+    if (next && typeof next.activate === 'function') next.activate()
+  }
 
   /**
    * 检查指定聊天是否有挂起的提问
    */
   function has(chatId) {
-    return pending.has(chatId)
+    return queueOf(chatId).length > 0
   }
 
   /**
@@ -199,61 +219,72 @@ export function createQuestionRegistry({ deliver, ownerQQ, timeoutMs = 300_000, 
       throw new Error('提问请求必须包含至少一个问题')
     }
 
-    // 若当前会话已有未完成提问，先将其取消
-    if (pending.has(chatId)) {
-      cancel(chatId, '收到新的提问请求，旧提问已失效')
-    }
+    // 审计 C-4：不再「新提问 cancel 旧提问」——同聊天排队，队头先答。
 
-    const cardText = formatBatchQuestions(questions)
     const sessionId = req.agent?.session?.id || req.agent?.id || ''
 
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        if (!pending.has(chatId)) return
-        pending.delete(chatId)
-        log?.warn?.(`[questions] 提问超时 (${chatId}): ${questions.map((q) => q.question).join('; ')}`)
-        // 超时给出默认空答案回填，不让模型永久挂死
-        resolve({
-          answers: questions.map((q) => ({ id: q.id, selected: [] }))
-        })
-        if (typeof deliver === 'function') {
-          deliver(chatId, '⏰ 提问已超时（5分钟未答），已跳过本次提问继续执行。').catch(() => {})
-        }
-      }, timeoutMs)
+      const entry = {
+        chatId,
+        sessionId,
+        questions,
+        qIdx: 0, // 审计 C-3（2026-12-02）：多题不再是「一张卡只收第 1 答」——逐题串行收集
+        answers: [],
+        resolve,
+        reject,
+        timer: null,
+        createdAt: Date.now(),
+      }
+      const arm = () => {
+        entry.timer = setTimeout(() => {
+          if (!queueOf(chatId).includes(entry)) return
+          removeEntry(chatId, entry)
+          log?.warn?.(`[questions] 提问超时 (${chatId}): ${questions.map((qq) => qq.question).join('; ')}`)
+          // 超时给出默认空答案回填（已答的部分保留），不让模型永久挂死
+          resolve({
+            answers: questions.map((qq) => entry.answers.find((a) => a.id === qq.id) || { id: qq.id, selected: [] }),
+          })
+          if (typeof deliver === 'function') {
+            deliver(chatId, '⏰ 提问已超时（5分钟未答），已跳过本次提问继续执行。').catch(() => {})
+          }
+          activateHead(chatId) // 队头超时让位，激活下一条
+        }, timeoutMs)
+      }
 
       // T3.6：进来就已 abort → 早退（不发卡、不挂 pending；否则主人会收到早已过期的提问卡）
       if (req.signal?.aborted) {
-        clearTimeout(timer)
         reject(new Error('提问已被中止'))
         return
       }
 
+      const activate = () => {
+        // 审计整改（#294 review）：发卡与计时绑定在「轮到队头」这一个动作上
+        arm()
+        if (typeof deliver === 'function') {
+          Promise.resolve(deliver(chatId, formatQuestionCard(questions[entry.qIdx], { index: entry.qIdx + 1, total: questions.length }))).catch((error) => {
+            log?.warn?.(`[questions] 发送提问卡片失败 (${chatId}):`, error.message)
+          })
+        }
+      }
+      entry.activate = activate
+
       // 如果外部 signal abort 了
       if (req.signal) {
         req.signal.addEventListener('abort', () => {
-          if (!pending.has(chatId)) return
-          pending.delete(chatId)
-          clearTimeout(timer)
+          if (!queueOf(chatId).includes(entry)) return
+          removeEntry(chatId, entry)
+          clearTimeout(entry.timer)
           reject(new Error('提问已被中止'))
+          activateHead(chatId)
         }, { once: true })
       }
 
-      pending.set(chatId, {
-        chatId,
-        sessionId,
-        questions,
-        resolve,
-        reject,
-        timer,
-        createdAt: Date.now()
-      })
-
-      // 即刻投递提问卡片
-      if (typeof deliver === 'function') {
-        Promise.resolve(deliver(chatId, cardText)).catch((error) => {
-          log?.warn?.(`[questions] 发送提问卡片失败 (${chatId}):`, error.message)
-        })
-      }
+      const arr = pending.get(chatId) || []
+      arr.push(entry)
+      pending.set(chatId, arr)
+      // 审计整改（#294 review）：排队中的第 2+ 条保持静默——不发卡、不计时；
+      // 队头让位（答完/超时/取消）时由 activateHead 激活新的队头。
+      if (arr.length === 1) activate()
     })
   }
 
@@ -264,7 +295,7 @@ export function createQuestionRegistry({ deliver, ownerQQ, timeoutMs = 300_000, 
    * @returns {boolean} 是否被提问状态机消费
    */
   function handleReply(chatId, text, userId) {
-    const entry = pending.get(chatId)
+    const entry = queueOf(chatId)[0]
     if (!entry) return false
 
     // 发送者校验（缺陷：群里任何成员都能替主人回答提问）：提问面向主人，配置了主人 QQ
@@ -272,60 +303,82 @@ export function createQuestionRegistry({ deliver, ownerQQ, timeoutMs = 300_000, 
     const owner = typeof ownerQQ === 'function' ? String(ownerQQ() || '') : String(ownerQQ || '')
     if (owner && String(userId || '') !== owner) return false
 
-    pending.delete(chatId)
-    clearTimeout(entry.timer)
+    const questions = entry.questions
 
     try {
-      const rawText = String(text || '').trim()
-      const answers = []
+      // 审计 C-3：逐题串行——这条回复只解析给当前问；没问完就继续挂起并追问下一题。
+      const current = questions[entry.qIdx]
+      const parsed = parseUserAnswer(String(text || '').trim(), current)
+      entry.answers.push({ id: current.id, ...parsed })
+      entry.qIdx += 1
 
-      // 目前大模型每次提问多数是 1 个问题，若是多个问题，一次回复先解析给第 1 题
-      entry.questions.forEach((q, idx) => {
-        if (idx === 0) {
-          const parsed = parseUserAnswer(rawText, q)
-          answers.push({ id: q.id, ...parsed })
-        } else {
-          answers.push({ id: q.id, selected: [] })
+      if (entry.qIdx < questions.length) {
+        clearTimeout(entry.timer)
+        entry.timer = setTimeout(() => {
+          if (!queueOf(chatId).includes(entry)) return
+          removeEntry(chatId, entry)
+          log?.warn?.(`[questions] 提问超时 (${chatId})`)
+          entry.resolve({ answers: questions.map((qq) => entry.answers.find((a) => a.id === qq.id) || { id: qq.id, selected: [] }) })
+          if (typeof deliver === 'function') deliver(chatId, '⏰ 提问已超时（5分钟未答），已跳过本次提问继续执行。').catch(() => {})
+          activateHead(chatId)
+        }, timeoutMs)
+        if (typeof deliver === 'function') {
+          Promise.resolve(deliver(chatId, formatQuestionCard(questions[entry.qIdx], { index: entry.qIdx + 1, total: questions.length })))
+            .catch((error) => log?.warn?.(`[questions] 发送追问卡片失败 (${chatId}):`, error.message))
         }
-      })
+        return true
+      }
 
-      log?.info?.(`[questions] 收到提问答案 (${chatId}):`, JSON.stringify(answers))
-      entry.resolve({ answers })
+      clearTimeout(entry.timer)
+      removeEntry(chatId, entry)
+      log?.info?.(`[questions] 收到提问答案 (${chatId}):`, JSON.stringify(entry.answers))
+      entry.resolve({ answers: entry.answers })
+      activateHead(chatId) // 审计整改 #294：队头答完，下一条此刻才发卡计时
 
       // 回复一条即时提示给用户
       if (typeof deliver === 'function') {
-        const first = answers[0]
+        const first = entry.answers[0]
         const choiceText = first.selected.length ? `[${first.selected.join(', ')}]` : (first.custom ? `"${first.custom}"` : '已提交')
         deliver(chatId, `✅ 收到回答 ${choiceText}，AI 继续处理中...`).catch(() => {})
       }
       return true
     } catch (error) {
+      clearTimeout(entry.timer)
+      removeEntry(chatId, entry)
       log?.warn?.(`[questions] 解析用户答案出错:`, error.message)
       entry.reject(error)
+      activateHead(chatId)
       return true
     }
   }
 
   /**
-   * 取消提问
+   * 取消提问（审计 C-4：收掉该聊天的整条队列）
    */
   function cancel(chatId, reason = '提问已取消') {
-    const entry = pending.get(chatId)
-    if (!entry) return false
+    const arr = pending.get(chatId)
+    if (!arr || !arr.length) return false
     pending.delete(chatId)
-    clearTimeout(entry.timer)
-    entry.reject(new Error(reason))
+    for (const entry of arr) {
+      clearTimeout(entry.timer)
+      entry.reject(new Error(reason))
+    }
     return true
   }
 
   /**
-   * 取消指定 session 的挂起
+   * 取消指定 session 的挂起（只收匹配会话，队列里其它会话保留）
    */
   function cancelBySession(sessionId, reason = '会话重置') {
-    for (const [chatId, entry] of pending.entries()) {
-      if (entry.sessionId === sessionId) {
-        cancel(chatId, reason)
+    for (const [chatId, arr] of [...pending.entries()]) {
+      const doomed = arr.filter((e) => e.sessionId === sessionId)
+      if (!doomed.length) continue
+      for (const entry of doomed) {
+        removeEntry(chatId, entry)
+        clearTimeout(entry.timer)
+        entry.reject(new Error(reason))
       }
+      activateHead(chatId)
     }
   }
 
@@ -340,6 +393,6 @@ export function createQuestionRegistry({ deliver, ownerQQ, timeoutMs = 300_000, 
     cancel,
     cancelBySession,
     dispose,
-    pendingCount: () => pending.size
+    pendingCount: () => [...pending.values()].reduce((n, arr) => n + arr.length, 0)
   }
 }

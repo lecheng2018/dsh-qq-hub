@@ -51,6 +51,7 @@ import { personaIdFor, personaHash } from '../persona/personas.js'
 import { workspaceDirForChat, WORKSPACE_TITLE } from '../chat/workspace.js'
 import { createGroupState } from '../chat/group-state.js'
 import { readJson, writeJson } from '../core/store.js'
+import { lruGet, lruSet, ttlGet, ttlSet } from '../core/bounded-cache.js'
 import { createRepeatGate } from '../core/repeat-gate.js'
 import { gateFromEnv } from '../chat/group-atmosphere-gate.js'
 
@@ -184,14 +185,19 @@ export function createModularCore({
   const ctxGet = (name) => { try { return dsh?.get?.(name) ?? null } catch { return null } }
 
   /** 群名缓存 + 按需查一次（legacy groupName 同语义：查不到就退群号，绝不为命名卡住主链）。 */
+  // 审计 C-5（2026-12-02）：1 小时 TTL——群改名后不再永远缓存旧名；值仍是字符串
+  // （prompt-context 等消费方直接当名字读，形态不能动）。
+  const GROUP_NAME_TTL_MS = 3600_000
   const groupNames = new Map()
+  const groupNameSeen = new Map() // gid -> 写入时刻（TTL 判定用）
   async function groupNameOf(gid) {
     const id = String(gid || '')
     if (!id) return id
-    if (groupNames.has(id)) return groupNames.get(id)
+    const cached = ttlGet(groupNames, groupNameSeen, id, GROUP_NAME_TTL_MS)
+    if (cached.hit) return cached.value
     try {
       const info = await onebot.call('get_group_info', { group_id: Number(id) }, { retries: 0 })
-      if (info?.group_name) groupNames.set(id, String(info.group_name))
+      if (info?.group_name) ttlSet(groupNames, groupNameSeen, id, String(info.group_name))
     } catch { /* 查群名是锦上添花：失败就退回群号 */ }
     return groupNames.get(id) || id
   }
@@ -305,12 +311,16 @@ export function createModularCore({
   }
 
   // ---------- Session Registry（DSH 适配；preset 走 legacy levelFor/presetFor 语义） ----------
+  // 审计 C-5（2026-12-02）：后台会话标题表只增不减 → 200 条 LRU 上限（读命中挪队尾），
+  // 并记 sessionId→chatKey 反查表，archiveSession 归档时精准清对应标题。
+  const SYSTEM_TITLES_CAP = 200
   const systemTitles = new Map()
+  const systemTitleBySession = new Map() // sessionId -> system:<key>
   const sessionAdapter = createDshSessionAdapter({
     dsh,
     // 会话标题（legacy hub.js titleFor 同语义，含真实群名）：新核心建完不命名，面板里全是「未命名」
     titleOf: async (chatKey) => {
-      if (String(chatKey).startsWith('system:')) return systemTitles.get(String(chatKey)) || 'QQ · 后台'
+      if (String(chatKey).startsWith('system:')) return lruGet(systemTitles, String(chatKey)) || 'QQ · 后台'
       const cfg = getConfig()
       const owner = cfg.ownerName || '主人'
       if (String(chatKey).startsWith('group:')) return `QQ 群 · ${await groupNameOf(String(chatKey).slice(6))}`
@@ -425,18 +435,26 @@ export function createModularCore({
   backfillTitles(registry)
   const systemTurns = createSystemTurns({
     createSession: async ({ key, title, noTools }) => {
-      systemTitles.set(key, String(title || 'QQ · 后台'))
+      const titleText = String(title || 'QQ · 后台')
+      lruSet(systemTitles, key, titleText, SYSTEM_TITLES_CAP)
       const created = await sessionAdapter.createSession(key, {
         agentPreset: presetFor(noTools ? 'chat' : 'social', getConfig()),
-        onCreated: (sid) => { if (sid) systemSessionIds.add(String(sid)) },
+        onCreated: (sid) => { if (sid) { systemSessionIds.add(String(sid)); systemTitleBySession.set(String(sid), key) } },
       })
-      if (created?.sessionId) systemSessionIds.add(String(created.sessionId))
+      if (created?.sessionId) { systemSessionIds.add(String(created.sessionId)); systemTitleBySession.set(String(created.sessionId), key) }
       return created
     },
     resolveAgent: (sessionId) => ctxGet('sessionController')?.resolveAgent?.(sessionId),
     onEvent: (listener) => dsh.on?.('session/event', listener),
     archiveSession: (sessionId, opts = {}) => {
-      systemSessionIds.delete(String(sessionId || ''))
+      const sid = String(sessionId || '')
+      systemSessionIds.delete(sid)
+      // 审计 C-5（2026-12-02）：归档同步清掉后台标题与反查表，LRU 表不留死条目。
+      const titledKey = systemTitleBySession.get(sid)
+      if (titledKey !== undefined) {
+        systemTitles.delete(titledKey)
+        systemTitleBySession.delete(sid)
+      }
       return (ctxGet('workspaceRegistry') ?? dsh?.workspaceRegistry)?.archiveSession?.(sessionId, { stopActivity: true, ...opts })
     },
     beforeTurn: async (agent, sessionId, { key, noTools }) => {
