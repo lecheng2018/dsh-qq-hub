@@ -4,7 +4,7 @@
 // 档案与内存里代表条还是旧样子，统计全部蒸发。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -126,4 +126,52 @@ test('C5：dreamConsolidate 合并后调用 mergeEnrich 落代表条增补', asy
   assert.ok(['a1', 'a2'].includes(repId))
   assert.ok(Array.isArray(call.patch.mergedFrom) && call.patch.mergedFrom.length === 1 && !call.patch.mergedFrom.includes(repId), `mergedFrom 是被并方：${JSON.stringify(call.patch.mergedFrom)}`)
   assert.equal(r.enriched, 1, '返回值要如实报告落盘数')
+})
+
+// —— 审计整改 Batch 4（#295 review）：mergedFrom/mergedCount 持久化闭环 ——
+test('C5 整改：mergeEnrich null patch 安全返回 false；重复 mergedFrom 不空写', () => {
+  const { crud, state } = crudHarness()
+  const a = crud.add({ text: '条目甲', scope: `private:${OWNER}`, importance: 0.5 })
+  assert.equal(crud.mergeEnrich(a.id, null), false, 'null patch 不得抛错')
+  assert.equal(crud.mergeEnrich(a.id, { mergedFrom: [], mergedCount: 0 }), false, '空增补集合不算变化')
+  assert.equal(crud.mergeEnrich(a.id, { mergedFrom: ['b1'], mergedCount: 2 }), true)
+  assert.equal(crud.mergeEnrich(a.id, { mergedFrom: ['b1'], mergedCount: 2 }), false, '同一批 ID 再写不算变化（不推 rev）')
+  assert.equal(crud.mergeEnrich(a.id, { mergedFrom: ['b1', 'b2'], mergedCount: 3 }), true, '新增真实 ID 才算变化')
+  assert.deepEqual(state().items.find((m) => m.id === a.id).mergedFrom, ['b1', 'b2'])
+})
+
+test('C5 整改：真实档案链路——梦境合并的 mergedFrom/mergedCount/evidence 落盘并重载保留', async () => {
+  const dataRoot = mkdtempSync(join(tmpdir(), 'aurabot-dream-persist-'))
+  process.env.AURABOT_DATA_DIR = dataRoot
+  const { createMemoryStore } = await import('../src/features/memory.js')
+  const { normalize } = await import('../src/core/config.js')
+  const { serializeMarkdownArchive, MEMORY_FORMAT } = await import('../src/features/memory-markdown.js')
+  const dshStub = { get: () => null, llm: { async *stream() { yield { type: 'text-delta', text: '[]' }; yield { type: 'finish', reason: { kind: 'completed' } } } } }
+  const hubStub = { chatLogDays: () => [], chatLogOf: () => [], deleteChatLog: () => {}, lastTextOf: () => '', speakersOf: () => [], prevTextOf: () => '', groupNames: new Map() }
+  const cfg = normalize({ model: { provider: 'p', model: 'm' }, ownerQQ: OWNER })
+  const mk = () => createMemoryStore({ dsh: dshStub, getConfig: () => cfg, hub: hubStub, log: { info() {}, warn() {}, debug() {} }, personaText: () => '' })
+  // 存量重复数据形态（当年去重未生效留下的档案）：两条同文本不同 id 直接进档案——
+  // 走 add() 会被就地合并，构造不出梦境合并的输入，只有档案重载才有共存态。
+  const entries = [
+    { id: 'x1', kind: 'fact', text: '主人3月3日去了紫蓬山徒步', scope: `private:${OWNER}`, about: OWNER, evidence: '3月3日私聊', importance: 0.6, at: Date.now() - 86400000, source: 'tool' },
+    { id: 'x2', kind: 'fact', text: '主人3月3日去了紫蓬山徒步', scope: `private:${OWNER}`, about: OWNER, evidence: '3月4日补充', importance: 0.55, at: Date.now(), source: 'tool' },
+  ]
+  const memDir = join(dataRoot, 'memory', 'private', OWNER)
+  mkdirSync(memDir, { recursive: true })
+  writeFileSync(join(memDir, 'memory.md'), serializeMarkdownArchive({ meta: { format: MEMORY_FORMAT, scope: `private:${OWNER}` }, entries }))
+  const mem = mk()
+  assert.equal(mem.listFor([`private:${OWNER}`]).length, 2, '档案里两条共存')
+  const out = await mem.dreamConsolidate({ scopes: [`private:${OWNER}`] })
+  assert.equal(out.ok, true, `梦境巩固应成功：${out.message || ''}`)
+  assert.ok((out.merges || []).length >= 1, `应发生合并：${JSON.stringify(out.stats)}`)
+  assert.ok((out.enriched || 0) >= 1, `代表条增补应落盘（enriched=${out.enriched}）`)
+  // 重新装配一个 store 指向同一数据目录：验证落盘-重载完整
+  const mem2 = mk()
+  const items = mem2.listFor([`private:${OWNER}`])
+  const rep = items.find((m) => m.mergedFrom && m.mergedFrom.length)
+  assert.ok(rep, '重载后必须存在带 mergedFrom 的代表条（修复前该字段不落盘）')
+  assert.deepEqual([...rep.mergedFrom].sort(), ['x2'], 'mergedFrom 记录被并条目')
+  assert.equal(rep.mergedCount, 2)
+  assert.match(String(rep.evidence), /3月3日私聊[\s\S]*3月4日补充/, '合并 evidence 落盘保留')
+  assert.equal(items.find((m) => m.id === 'x2')?.invalidAt ? true : items.find((m) => m.id === 'x2') === undefined || items.find((m) => m.id === 'x2').invalidAt > 0, true, '被并条目要么立墓碑要么不在现行列表')
 })

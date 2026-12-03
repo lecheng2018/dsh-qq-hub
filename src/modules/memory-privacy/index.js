@@ -184,6 +184,8 @@ export default {
         if (out.evidence) out.evidence = HIDDEN
         if (out.title) out.title = HIDDEN
         if (out.revision) out.revision = HIDDEN
+        // 审计整改（#295 review）：已替代条目的旧正文同为私聊内容，一并遮蔽。
+        if (out.supersededText) out.supersededText = HIDDEN
         if (Array.isArray(out.history)) out.history = out.history.map((h) => (h && typeof h === 'object' ? { ...h, text: HIDDEN } : h))
         return out
       }

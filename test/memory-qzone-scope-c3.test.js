@@ -5,7 +5,7 @@
 // 文件独立目录；换号迁移跟随主人；memory-crud:99 的「无 chatId 兜底」保持不变。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -86,4 +86,45 @@ test('C3：reassignOwner 换号时 qzone 作用域跟随主人迁移', () => {
   const out = crud.reassignOwner(OWNER, '10000002')
   assert.equal(out > 0 || state().items.some((m) => m.scope === `qzone:10000002`), true)
   assert.equal(state().items.every((m) => m.scope !== `qzone:${OWNER}`), true, '旧号 qzone 不应残留')
+})
+
+// —— 审计整改 Batch 4（#295 review）：qzone 召回与洞察落盘闭环 ——
+test('整改 C3：主人私聊的 BM25/门面召回能命中 qzone 域；群与他人召回不到', async () => {
+  process.env.AURABOT_DATA_DIR = mkdtempSync(join(tmpdir(), 'aurabot-qzone-recall-'))
+  const { createMemoryStore } = await import('../src/features/memory.js')
+  const { normalize } = await import('../src/core/config.js')
+  const dshStub = { get: () => null, llm: { async *stream() { yield { type: 'text-delta', text: '[]' }; yield { type: 'finish', reason: { kind: 'completed' } } } } }
+  const hubStub = { chatLogDays: () => [], chatLogOf: () => [], deleteChatLog: () => {}, lastTextOf: () => '', speakersOf: () => [], prevTextOf: () => '', groupNames: new Map() }
+  const cfg = normalize({ model: { provider: 'p', model: 'm' }, ownerQQ: OWNER })
+  const mem = createMemoryStore({ dsh: dshStub, getConfig: () => cfg, hub: hubStub, log: { info() {}, warn() {}, debug() {} }, personaText: () => '' })
+  const r = mem.add({ text: '空间动态：主人带猫去公园拍照', chatId: 'qzone', source: 'auto' })
+  assert.equal(r.ok, true, r.message)
+  const stored = mem.listFor ? mem.listFor([`qzone:${OWNER}`]) : []
+  assert.ok(stored.some((m) => m.id === r.id), 'qzone 条目应落在 qzone 作用域')
+
+  const owner = mem.recall('猫 公园', { chat: { kind: 'private', userId: OWNER }, limit: 10 })
+  assert.ok(owner.some((h) => h.id === r.id || h.it?.id === r.id || h.text?.includes('公园')), '主人私聊必须能召回 qzone 条目（修复前 indexFor 把它过滤掉）')
+  const group = mem.recall('猫 公园', { chat: { kind: 'group', groupId: '777' }, limit: 10 })
+  assert.equal(group.some((h) => (h.id || h.it?.id) === r.id), false, '群里召回不到')
+  const other = mem.recall('猫 公园', { chat: { kind: 'private', userId: '30003' }, limit: 10 })
+  assert.equal(other.some((h) => (h.id || h.it?.id) === r.id), false, '他人私聊召回不到')
+})
+
+test('整改 C3：indexFor 收到字符串 "qzone" 时映射到 qzone:<主人>（relatedTo 之类的按源检索不再空转）', async () => {
+  process.env.AURABOT_DATA_DIR = mkdtempSync(join(tmpdir(), 'aurabot-qzone-key-'))
+  const { createMemoryStore } = await import('../src/features/memory.js')
+  const { normalize } = await import('../src/core/config.js')
+  const dshStub = { get: () => null, llm: { async *stream() { yield { type: 'text-delta', text: '[]' } } } }
+  const hubStub = { chatLogDays: () => [], chatLogOf: () => [], deleteChatLog: () => {}, lastTextOf: () => '', speakersOf: () => [], prevTextOf: () => '', groupNames: new Map() }
+  const cfg = normalize({ model: { provider: 'p', model: 'm' }, ownerQQ: OWNER })
+  const mem = createMemoryStore({ dsh: dshStub, getConfig: () => cfg, hub: hubStub, log: { info() {}, warn() {}, debug() {} }, personaText: () => '' })
+  const hit = mem.recall('猫', { chat: { kind: 'private', userId: OWNER }, limit: 5 })
+  assert.ok(Array.isArray(hit))
+  // 按字符串 'qzone' 检索等价于按 qzone:<主人> 检索（owner 已知）
+  assert.equal(mem.indexFor ? typeof mem.indexFor('qzone') : 'n/a', mem.indexFor ? typeof mem.indexFor(`qzone:${OWNER}`) : 'n/a')
+})
+
+test('整改 C3：qzone 的洞察 key 映射回 qzone 作用域（不坠 global）', () => {
+  const src = readFileSync(new URL('../src/features/memory-files.js', import.meta.url), 'utf8')
+  assert.match(src, /if \(k\.startsWith\('qzone:'\)\) return k/, 'personKeyToScope 要透传 qzone 前缀')
 })

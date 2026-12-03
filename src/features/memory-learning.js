@@ -329,6 +329,9 @@ export function createMemoryLearning({
           topic: String(f.topic || ''),
           entity: String(f.entity || ''),
           about: String(f.about || ''),
+          // 审计整改（#295 review）：evidence 必须随 facts 进梦境——丢了它，
+          // 合并代表条的 evidence 拼接就是空串，mergeEnrich 无从落盘。
+          evidence: String(f.evidence || ''),
           aboutName: String(f.aboutName || ''),
           at: Number(f.at) || 0,
           importance: Number(f.importance) || 0.5,

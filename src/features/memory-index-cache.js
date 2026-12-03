@@ -187,7 +187,13 @@ export function createMemoryIndexCache({ getConfig, load, getRev, derived, getKn
   function scopeKeyOf(chatOrScope) {
     if (chatOrScope === 'global') return 'global'
     if (chatOrScope && typeof chatOrScope === 'object') return scopeOfChat(chatOrScope)
-    if (typeof chatOrScope === 'string' && chatOrScope.trim()) return chatOrScope.trim()
+    if (typeof chatOrScope === 'string' && chatOrScope.trim()) {
+      const s = chatOrScope.trim()
+      // 审计整改（#295 review）：按来源字符串 'qzone' 检索时映射到 qzone:<主人>，
+      // 与 scopeFromChatId 同一口径；主人未配置 fail-closed 回空（不给任何域）。
+      if (s === 'qzone') return String(getConfig?.()?.ownerQQ || '') ? `qzone:${getConfig().ownerQQ}` : ''
+      return s
+    }
     return ''
   }
 
@@ -238,6 +244,9 @@ export function createMemoryIndexCache({ getConfig, load, getRev, derived, getKn
       const sc = String(m.scope || '').trim()
       if (!sc) return false
       if (sc === 'global' || sc === scope) return true
+      // 审计整改（#295 review）：主人私聊的召回索引必须纳入 qzone:<同一 userId>
+      // （M-4 的可见域在 indexFor 也要成立，否则 BM25 通路永远丢空间条目）。
+      if (chatLike && chatLike.kind === 'private' && sc === `qzone:${chatLike.userId}`) return true
       return chatLike && scopeOverrideFn && scopeOverrideFn(sc, chatLike)
     })
     const stamp = s.rev || 0

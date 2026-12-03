@@ -67,3 +67,16 @@ test('C4：previewPrivate=true 调试开关开 → 全字段原样（行为不�
   assert.equal(m.history[0].text, '更早的私聊原文')
   assert.equal(r.preview, true)
 })
+
+// —— 审计整改 Batch 4（#295 review）：supersededText 遮蔽 ——
+test('C4 整改：已替代条目的 supersededText 也要遮蔽（旧正文同为私聊内容）', () => {
+  const leakySuperseded = {
+    id: 's1', scope: 'private:10000001', text: '新说法', title: '', evidence: '', revision: '', history: [],
+    supersededText: '这条以前写着：主人私下说过的秘密原文', invalidAt: 123,
+  }
+  const r = harness(false, [leakySuperseded])
+  const m = r.items[0]
+  assert.equal(/秘密原文/.test(String(m.supersededText || '')), false, `supersededText 泄露：${m.supersededText}`)
+  const open = harness(true, [leakySuperseded])
+  assert.equal(open.items[0].supersededText, leakySuperseded.supersededText, 'preview 开启时原样')
+})

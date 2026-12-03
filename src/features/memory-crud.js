@@ -440,8 +440,10 @@ export function createMemoryCrud({ getConfig, log, session, indexCache, derived,
    * evidence/tags/importance 只活在返回值里——档案还是旧样子（梦里合了、醒来没合）。
    * 本函数只增补元数据：不改正文、不动 pinned 守卫口径，importance 沿用群 ≤0.6 钳。
    */
-  function mergeEnrich(id, patch = {}) {
+  function mergeEnrich(id, patch) {
     if (isClosed()) return false
+    // 审计整改（#295 review）：null/非对象 patch 安全拒绝（默认值只兜 undefined）。
+    if (!patch || typeof patch !== 'object') return false
     const targetId = String(id || '')
     if (!targetId) return false
     return mutate((s, abort) => {
@@ -460,9 +462,14 @@ export function createMemoryCrud({ getConfig, log, session, indexCache, derived,
         if (imp !== (Number(m.importance) || 0)) { m.importance = imp; dirty = true }
       }
       if (Array.isArray(patch.mergedFrom) && patch.mergedFrom.length) {
-        m.mergedFrom = patch.mergedFrom.map(String)
-        m.mergedCount = Number(patch.mergedCount) || patch.mergedFrom.length + 1
-        dirty = true
+        // 审计整改（#295 review）：只有出现真实新增 ID（集合变化）才算变更，避免同批重放空推 rev。
+        const before = new Set((m.mergedFrom || []).map(String))
+        const adds = patch.mergedFrom.map(String).filter((x) => !before.has(x))
+        if (adds.length) {
+          m.mergedFrom = [...before, ...adds]
+          m.mergedCount = Number(patch.mergedCount) || m.mergedFrom.length
+          dirty = true
+        }
       }
       if (!dirty) return abort(false)
       s.rev = (s.rev || 0) + 1
