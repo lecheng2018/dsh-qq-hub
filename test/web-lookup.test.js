@@ -55,6 +55,16 @@ function loadModule({ cfg, web, hub = {}, envKeep = false } = {}) {
     toolsCount: tools.length,
     emitEvent: (name, ...args) => listeners.get(name)?.(...args),
     emitTurnEnd: () => listeners.get('session/event')?.({ id: 's1' }, { type: 'turn/end', data: { reason: { kind: 'completed' } } }),
+    emitReply: (text, info = {}) => {
+      let cur = text
+      for (const [name, fn] of events) {
+        if (name !== 'reply') continue
+        const r = fn(cur, { chatId: 'group:777', userText: '', ...info })
+        if (r === null) return null
+        if (typeof r === 'string') cur = r
+      }
+      return cur
+    },
     offs,
     envKeep,
   }
@@ -140,18 +150,25 @@ test('③ 每群每小时预算：超过 perHour 就拒，且不再打到底座'
   assert.equal(calls.length, 2, '被拒绝的配额请求不该再打底座')
 })
 
-test('③ 单回合最多 1 次：同一个回合里第二次直接被拦', async () => {
+test('③ 单回合最多 2 次：同词拒、换词放行、第三次拒，turn/end 后重置', async () => {
   const calls = []
   const web = OK_WEB({ search: async (args) => { calls.push(args); return { sources: [{ title: 'x', url: 'https://example.com/x', snippet: 'y' }], truncated: false } } })
-  const m = loadModule({ cfg: cfgWith({ enabled: true, perHour: 10, timeoutMs: 15000 }), web })
+  const m = loadModule({ cfg: cfgWith({ enabled: true, perHour: 10, perTurn: 2, timeoutMs: 15000 }), web })
   const first = await m.tool.execute({ query: '第一个问题' }, {})
   assert.equal(first.ok, true)
-  const second = await m.tool.execute({ query: '第二个问题' }, {})
-  assert.equal(second.ok, false, '本回合已经查过一次')
-  assert.equal(calls.length, 1, '第二次不许再打底座')
-  m.emitTurnEnd()
+  const dup = await m.tool.execute({ query: '第一个问题' }, {})
+  assert.equal(dup.ok, false, '同一回合同一关键词不许重复查')
+  assert.match(dup.message, /同一个词|换个更具体/)
+  assert.equal(calls.length, 1, '同词重复不该再打底座')
+  const second = await m.tool.execute({ query: '第二个更具体的问题' }, {})
+  assert.equal(second.ok, true, '换关键词应允许再查一次（第一次无关时的自救）')
+  assert.equal(calls.length, 2)
   const third = await m.tool.execute({ query: '第三个问题' }, {})
-  assert.equal(third.ok, true, 'turn/end 之后下一回合可以查')
+  assert.equal(third.ok, false, '本回合已到 perTurn 上限')
+  assert.equal(calls.length, 2, '到顶后不许再打底座')
+  m.emitTurnEnd()
+  const fourth = await m.tool.execute({ query: '第四个问题' }, {})
+  assert.equal(fourth.ok, true, 'turn/end 之后下一回合可以查')
 })
 
 test('④ query 清洗并截断到 ≤120 字（不把整段群聊流水外传）', async () => {
@@ -240,12 +257,19 @@ test('⑦ M3 配置项默认值与归一化范围', async () => {
   const cfg = normalize({})
   assert.equal(cfg.group.webQa.enabled, false, '总开关默认关')
   assert.equal(cfg.group.webQa.perHour, 6)
+  assert.equal(cfg.group.webQa.perTurn, 2, '单回合默认 2 次（换词自救）')
   assert.equal(cfg.group.webQa.timeoutMs, 15000)
+  assert.equal(cfg.group.webQa.factGuard.enabled, true, '溯源守卫默认开')
+  assert.equal(cfg.group.webQa.factGuard.mode, 'guard')
   assert.equal(normalize({ group: { webQa: { enabled: true } } }).group.webQa.enabled, true)
   assert.equal(normalize({ group: { webQa: { perHour: 999 } } }).group.webQa.perHour, 60)
   assert.equal(normalize({ group: { webQa: { perHour: -5 } } }).group.webQa.perHour, 0, '0 = 一分都不给查')
   assert.equal(normalize({ group: { webQa: { timeoutMs: 10 } } }).group.webQa.timeoutMs, 3000)
   assert.equal(normalize({ group: { webQa: { timeoutMs: 999999 } } }).group.webQa.timeoutMs, 60000)
+  assert.equal(normalize({ group: { webQa: { perTurn: 99 } } }).group.webQa.perTurn, 3)
+  assert.equal(normalize({ group: { webQa: { perTurn: 0 } } }).group.webQa.perTurn, 1, 'perTurn 最低 1')
+  assert.equal(normalize({ group: { webQa: { factGuard: { mode: 'log' } } } }).group.webQa.factGuard.mode, 'log')
+  assert.equal(normalize({ group: { webQa: { factGuard: '坏值' } } }).group.webQa.factGuard.enabled, true, '坏值回落默认开')
   assert.equal(normalize({ group: { webQa: '坏值' } }).group.webQa.enabled, false, '坏值回落默认（fail-closed）')
 })
 
@@ -395,4 +419,62 @@ test('⑥ 内容型工具名单里包含 qq_web_lookup（让查完的回答走�
   const line = core.split('\n').find((l) => l.includes('const CONTENT_TOOL_RE'))
   assert.ok(line, 'CONTENT_TOOL_RE 仍然存在')
   assert.match(line, /qq_web_lookup/, 'M3 要把只读检索算进「内容型工具」，否则查完仍会被拆碎')
+})
+
+// ---------- ⑨ 溯源守卫（fact-guard）：检索后回复的硬事实必须能在结果或本轮用户输入里找到出处 ----------
+const FACT_WEB = (over = {}) => ({
+  searchReady: async () => true,
+  search: async () => ({
+    content: '',
+    sources: [
+      { title: 'GLM-4.6 发布', url: 'https://example.com/glm', snippet: '智谱于 11月17日 发布 GLM-4.6。', publishedAt: '2026-11-17' },
+    ],
+    truncated: false,
+  }),
+  ...over,
+})
+const FACT_CFG = (factGuard) => cfgWith({ enabled: true, perHour: 6, perTurn: 2, timeoutMs: 15000, ...(factGuard ? { factGuard } : {}) })
+
+test('⑨ 有出处的型号/日期：原样放行', async () => {
+  const m = loadModule({ cfg: FACT_CFG(), web: FACT_WEB() })
+  const r = await m.tool.execute({ query: 'GLM 最新' }, {})
+  assert.equal(r.ok, true)
+  const out = m.emitReply('智谱 11月17日 发布了 GLM-4.6，主打agent能力', { userText: 'GLM最新是哪个' })
+  assert.equal(out, '智谱 11月17日 发布了 GLM-4.6，主打agent能力', '型号和日期都在检索结果里，不该拦')
+})
+
+test('⑨ Claude Fable 幻觉（报告真实事故）：整条替换成诚实话', async () => {
+  const m = loadModule({ cfg: FACT_CFG(), web: FACT_WEB() }) // 结果里只有 GLM，没有 Fable
+  await m.tool.execute({ query: 'Claude 最新模型' }, {})
+  const out = m.emitReply('Latest Claude model: Claude Fable 5.2 launched Nov 9, 2026', { userText: 'Claude最新模型' })
+  assert.equal(out, '这个我没查到确切出处，怕给你说错，先不乱编', 'Fable 5.2 溯源不到，必须拦')
+})
+
+test('⑨ 复述用户输入里的型号：放行（用户自己提到的算证据）', async () => {
+  const m = loadModule({ cfg: FACT_CFG(), web: FACT_WEB() })
+  await m.tool.execute({ query: '对比' }, {})
+  const out = m.emitReply('你说的 GPT-6.2 和 GLM-4.6 里，GLM-4.6 是 11月17日 发的', { userText: 'GPT-6.2 和 GLM-4.6 哪个新' })
+  assert.match(out, /GPT-6.2/, 'GPT-6.2 来自用户输入，不该误判为幻觉')
+})
+
+test('⑨ 本轮没检索：不启用溯源（避免误伤无关回合）', () => {
+  const m = loadModule({ cfg: FACT_CFG(), web: FACT_WEB() })
+  const out = m.emitReply('随便提一嘴 Fable 5.2', { userText: '' })
+  assert.equal(out, '随便提一嘴 Fable 5.2', '没检索时守卫不该生效')
+})
+
+test('⑨ mode=log 只记日志不拦截；enabled=false 关闭', async () => {
+  const logMode = loadModule({ cfg: FACT_CFG({ mode: 'log' }), web: FACT_WEB() })
+  await logMode.tool.execute({ query: 'Claude 最新' }, {})
+  assert.equal(logMode.emitReply('Claude Fable 5.2', { userText: '' }), 'Claude Fable 5.2', 'log 模式只告警不拦截')
+
+  const offMode = loadModule({ cfg: FACT_CFG({ enabled: false }), web: FACT_WEB() })
+  await offMode.tool.execute({ query: 'Claude 最新' }, {})
+  assert.equal(offMode.emitReply('Claude Fable 5.2', { userText: '' }), 'Claude Fable 5.2', 'enabled=false 关闭守卫')
+})
+
+test('⑨ [沉默] 与空文本不触发溯源', async () => {
+  const m = loadModule({ cfg: FACT_CFG(), web: FACT_WEB() })
+  await m.tool.execute({ query: 'Claude 最新' }, {})
+  assert.equal(m.emitReply('[沉默]', { userText: '' }), '[沉默]')
 })
