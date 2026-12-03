@@ -85,3 +85,39 @@ export function findUnsourcedFacts(reply, evidence) {
 
   return suspects
 }
+
+/**
+ * 写入侧防投毒（2026-12-03 自证据循环）：找出「只在她自己说过的话里出现」的硬事实。
+ *
+ * 投毒链条：她在群里瞎编型号/日期 → 原话进聊天流水 → 夜间提炼把「我：」行也当事实源
+ * → 条目注入回她的上下文 → 复读 → 再被提炼「确认」。要断的是第一环之后那步：
+ * 聊天流水里**只有她的行**提过、没有任何其他人/外部输入提过的型号与日期，
+ * 不该作为「这段聊天里的事实」进长期记忆——那可能是她编的。
+ *
+ * 与 findUnsourcedFacts 同一套提取口径（型号词组 + 带月日的日期），刻意保守：
+ *   · 只做「self 有、other 没有」判定，两边文本缺任何一侧都放行（缺料不误杀）；
+ *   · 人名、喜好、约定等不含硬事实的条目完全不受影响。
+ * @param {string} entryText 提炼出的条目文本
+ * @param {string} selfText  这段流水里她自己（「我：」行）的文本
+ * @param {string} otherText 这段流水里其他人/外部输入的文本
+ * @returns {string[]} 只在她的话里出现过的硬事实描述；空数组 = 有他人佐证或无硬事实
+ */
+export function findSelfEchoFacts (entryText, selfText, otherText) {
+  const self = String(selfText || '')
+  const other = String(otherText || '')
+  if (!self || !other) return []
+  const selfNorm = normalizeFactText(self)
+  const otherNorm = normalizeFactText(other)
+  // 日期形状里的空格先抹平：群友写「11 月 17 号」也应当算对「11月17日」的佐证
+  // （collectDates 只认紧凑形状，不预处理会把合法佐证漏掉、造成误拦）。
+  const otherDates = collectDates(other.replace(/\s+/g, ''))
+  const echoes = []
+  for (const token of extractModelTokens(entryText)) {
+    const norm = normalizeFactText(token)
+    if (norm && selfNorm.includes(norm) && !otherNorm.includes(norm)) echoes.push(`型号「${token}」`)
+  }
+  for (const md of collectDates(entryText)) {
+    if (!otherDates.has(md)) echoes.push(`日期「${md.replace('-', '月')}日」`)
+  }
+  return echoes
+}
