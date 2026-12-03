@@ -299,10 +299,13 @@ export function createModularCore({
   const replyIdOf = (member) => String((member?.segments || []).find((s) => s?.type === 'reply')?.data?.id ?? '')
   const quotedInfo = (replyId, chatKey) => quotedMessages.get(replyId, chatKey)
 
-  function quoteNote(q) {
+  function quoteNote(q, { inGroup = false } = {}) {
     if (!q?.ok) return '（引用了某条消息，但内容没读到；如果影响理解，可以如实说没看到，让对方重发或说一下是哪条）'
     const owner = String(getConfig().ownerQQ || '')
-    const who = q.isBot ? '你' : owner && q.uid === owner ? '主人' : `${q.who || q.uid || '某人'}${q.uid ? `(${q.uid})` : ''}`
+    // M4（计划书 v2.1）：群内转述默认不再写「主人」（`group.ownerNeutralInGroup`，默认开），
+    // 统一按普通发言人口径 `昵称(号码)`；私聊（inGroup=false）保留「主人」不变。
+    const neutralOwner = inGroup && getConfig().group?.ownerNeutralInGroup !== false
+    const who = q.isBot ? '你' : owner && q.uid === owner && !neutralOwner ? '主人' : `${q.who || q.uid || '某人'}${q.uid ? `(${q.uid})` : ''}`
     const body = String(q.text || '').replace(/\[(图片|表情包)\]/g, '').trim() || (q.media.length ? '（图片/表情）' : '（没有文字）')
     // 前缀用 `↳ 转述`：行内前情引用必须和「本条发言人在说」区分开。真机根因（2026-11-20）：
     // 引用正文挤进同一行后，模型读到了待回的内容，却按「这一行是谁发的」取编号，

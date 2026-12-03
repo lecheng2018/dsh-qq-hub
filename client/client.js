@@ -2201,6 +2201,8 @@ function Group({ draft, setDraft }) {
     /* @__PURE__ */ h(Row, { label: "被移出群私聊通知", hint: "被踢或被退群时，在控制台和主人私聊里留一条记录" }, f.sw("group.leaveNotice")),
     /* @__PURE__ */ h(Row, { label: "回复失败群内提醒", hint: "报错或网络断开没回出来时在群里说一声，关则默默吞掉" }, f.sw("group.failNotice")),
     /* @__PURE__ */ h(Row, { label: "被禁言自动暂停", hint: "被群管理员禁言时暂停往这个群发消息直到解禁" }, f.sw("group.muteDetect")),
+    /* @__PURE__ */ h("div", { className: "ab-section-title" }, "群内身份口径"),
+    /* @__PURE__ */ h(Row, { label: "群里不提「主人」", hint: "打开后：群聊上下文、引用转述、群管提示都不写「主人」，按普通群友口径来，省得她在群里顺口说漏。防冒充条款和群管权限校验一个字不松，私聊不受影响。" }, f.sw("group.ownerNeutralInGroup")),
     /* @__PURE__ */ h(FoldSection, { title: "防两只 Bot 互相刷屏（高级选项）", desc: "群里还有另一只用类似人设的 bot 时防死循环互刷", defaultOpen: false }, /* @__PURE__ */ h(Row, { label: "启用防御", hint: "群里还有另一只用类似人设的 bot 时，避免接对方的话停不下来" }, f.sw("group.fishGuard.enabled")), draft.group && draft.group.fishGuard && draft.group.fishGuard.enabled ? /* @__PURE__ */ h(Fragment, null, /* @__PURE__ */ h(Row, { label: "按 QQ 号认同类 bot", hint: "逗号或空格隔开。写在这里的号说的话她一律不接" }, /* @__PURE__ */ h(
       ListInput,
       {

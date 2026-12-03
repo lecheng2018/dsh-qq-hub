@@ -51,7 +51,13 @@ export function createPromptContext({ getConfig, groups, groupNames }) {
   // 前缀里，绕过「只中和 segments[].data.text」的全部 4 层。所以这里过一遍中和。
   // 同时清洗不可见字符（2026-11-23 事故：群友昵称带 \u200b，导致模型按视觉文本写 <reply:☆> 时严格比对失效）。
   const safeNick = (v) => stripInvisible(neutralizeInboundDsl(String(v ?? ''))).trim() || String(v ?? '')
-  const whoOf = (x) => (ownerQQ && String(x.uid) === ownerQQ ? '主人' : `${safeNick(x.nick || x.uid)}(${x.uid})`)
+    // M4（计划书 v2.1）：`group.ownerNeutralInGroup` 默认开 —— 群上下文里主人按**普通群友**口径
+    // 标注（昵称(号码)），不再写「主人」。这一段是直接进模型的用户消息，旧写法会让她在群里
+    // 顺口复述从属关系（2026-11-04 主人反馈同源问题）。关到 false 逐字回到旧标注；
+    // 私聊不走这里（groupPromptContent 只在群回合调用），私聊永远保留「主人」。
+    // 注意 refs 里的 `owner: true` 保留：它只服务 <reply:主人> 的对人查表，不出现在提示词文本里。
+    const neutralOwner = getConfig().group?.ownerNeutralInGroup !== false
+    const whoOf = (x) => (ownerQQ && String(x.uid) === ownerQQ && !neutralOwner ? '主人' : `${safeNick(x.nick || x.uid)}(${x.uid})`)
     // 群缓冲里的 x.text 是入站原文，同样必须中和（同 §4.3 防线；否则伪造标签从群聊路径进上下文）。
     // 前情引用**挂在发言人那一块的下方**，用 `↳ 转述` 明确标出「这是别人的话」：
     //   ① 不脱出成提示词末尾的孤立段落（那会造成编号错位，见 2026-11-16 事故）；

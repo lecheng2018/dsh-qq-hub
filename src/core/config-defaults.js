@@ -182,6 +182,9 @@ export const DEFAULTS_RAW = {
   group: {
     ...DEFAULT_GROUP_POLICY, overrides: {},
     ownerBrief: { enabled: false, lines: 12, groups: [] },
+    // M4（计划书 v2.1）：群里默认不标注「主人」——上下文发言人标签、引用转述、群管提示
+    // 一律走普通口径，避免她在群里复述从属关系。关掉回到旧标注（私聊不受影响）。
+    ownerNeutralInGroup: true,
     // 鱼群保护（移植自 surfcore）：同群同类 bot 太多时本轮不参与。名列表留空 = 用模块默认值
     fishGuard: { enabled: true },
     // 群发送配额：QQ 群每分钟最多 10 条，超了消息会真丢（等窗口/重试）

@@ -11,19 +11,26 @@ export default {
     const { hub, onebot, groupRoles } = api.core
 
     // 她在这个群的身份：没管理权限就别答应禁言踢人
+    // M4（计划书 v2.1）：群内默认不写「主人」——改成中性的授权口径。底层权限校验完全不变，
+    // 仍然只认 execute 里的 hub.turnSendersAllOwner(sessionId)（按 ownerQQ 严格判）。
     api.context(({ chat }) => {
       if (chat.kind !== 'group') return ''
       const role = groupRoles.peek(chat.groupId)
       if (!role) return ''
-      return groupRoles.canManage(role) ? `你在这个群是${groupRoles.label(role)}，主人要求时可以用群管工具。` : '你在这个群只是普通成员，没有管理权限：禁言、踢人这些做不了，主人要求时直接说明。'
+      const caller = api.config()?.group?.ownerNeutralInGroup !== false ? '被授权的人' : '主人'
+      return groupRoles.canManage(role) ? `你在这个群是${groupRoles.label(role)}，${caller}要求时可以用群管工具。` : `你在这个群只是普通成员，没有管理权限：禁言、踢人这些做不了，${caller}要求时直接说明。`
     })
 
     // 工具层校验：这一轮说话的人里要有主人
     api.tool(({ chat, level, sessionId }) => {
       if (!(chat.kind === 'group' || level === 'full')) return []
+      // M4：描述文案同样走中性口径（默认开），关到 false 逐字回到原句；下面的实际鉴权不受影响。
+      const neutral = api.config()?.group?.ownerNeutralInGroup !== false
       return defineTool({
         name: 'qq_group_admin',
-        description: '群管理：禁言 / 解禁 / 踢人 / 改头衔 / 发群公告。只有主人要求时才能用；别人要求会被系统拒绝。',
+        description: neutral
+          ? '群管理：禁言 / 解禁 / 踢人 / 改头衔 / 发群公告。仅管理员或被授权的人要求时才能用；别人要求会被系统拒绝。'
+          : '群管理：禁言 / 解禁 / 踢人 / 改头衔 / 发群公告。只有主人要求时才能用；别人要求会被系统拒绝。',
         properties: {
           action: { type: 'string', enum: ['ban', 'unban', 'kick', 'title', 'notice'], description: 'ban 禁言，unban 解禁，kick 踢出，title 改专属头衔，notice 发公告' },
           group_id: str('群号；在群里用时可省略，默认当前群'),

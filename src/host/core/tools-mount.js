@@ -85,7 +85,8 @@ export function createToolsMount({
       const replyId = replyIdOf(member)
       if (!replyId) { out.push(member); continue }
       const quoted = await quotedInfo(replyId, chatKey)
-      const note = quoteNote(quoted)
+      // M4：群内的转述不写「主人」（口径与入站合流处一致，见 modular-core.quoteNote）
+      const note = quoteNote(quoted, { inGroup: String(chatKey || '').startsWith('group:') })
       out.push({
         ...member,
         quoteNote: note,
