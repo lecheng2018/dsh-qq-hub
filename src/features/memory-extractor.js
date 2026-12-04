@@ -75,6 +75,65 @@ export function formatRelatedItems (related) {
   return related.map((item) => `#${item.id} [${item.scope || 'global'}] [${whenText(item.at)}] ${item.aboutName ? '[' + item.aboutName + '] ' : ''}${item.text}`).join('\n')
 }
 
+// 流水行两种形状：聊天 `昵称(QQ)：正文`（formatLine）、空间动态 `昵称：正文`。
+const SPEAKER_WITH_QQ_RE = /(^|\n)([^()\n:：]{1,40})\((\d{5,})\)：/g
+const SPEAKER_PLAIN_RE = /(^|\n)([^\s()\n:：]{1,30})：/g
+
+/** 收集「这段流水里确实出现过的人」，用于判断提炼出的 about 指的是人还是产品/公司。 */
+export function collectSpeakers (transcript) {
+  const names = new Set()
+  const qqByName = new Map()
+  const text = String(transcript || '')
+  for (const m of text.matchAll(SPEAKER_WITH_QQ_RE)) {
+    const name = m[2].trim()
+    if (!name || name === '我') continue
+    names.add(name)
+    qqByName.set(name, m[3])
+  }
+  for (const m of text.matchAll(SPEAKER_PLAIN_RE)) {
+    const name = m[2].trim()
+    if (!name || name === '我') continue
+    names.add(name)
+  }
+  return { names, qqByName }
+}
+
+/**
+ * 条目「关于谁」的落库口径（2026-12-03 记忆投毒事故）。
+ *
+ * about 只有在指向「这段流水里真实出现过的人」（或主人的称呼）时才落 QQ；
+ * 指向产品/公司/模型名等第三方实体时留空——事实照样记，但按普通条目正常衰减。
+ * 没有对象名时不接受模型单方面提供的 about_qq：私聊不兜底聊天对方，群聊里
+ * 即使 QQ 是已知发言人，也不能仅凭号码证明这条事实是在说那个人。
+ * 写了对象名的，其 QQ 还必须在流水身份中可核验；私聊写明「对方」时才补聊天作用域身份。
+ */
+export function resolveEntryAbout ({ aboutText = '', qq = '', chatId = '', ownerName = '主人', ownerQQ = '', botQQ = '', speakers } = {}) {
+  const name = String(aboutText || '').trim()
+  const digits = String(qq || '').replace(/\D/g, '')
+  const names = speakers?.names
+  const qqByName = speakers?.qqByName
+  const ownerNamed = Boolean(name) && name === ownerName
+  const privatePeer = String(chatId || '').startsWith('private:') ? String(chatId).slice(8) : ''
+  const peerIdentityReliable = /^\d{5,}$/.test(privatePeer) && privatePeer !== String(botQQ)
+  const peerNamed = name === '对方' && peerIdentityReliable
+  // 写了对象名就必须是个「人」：主人称呼、明确的私聊对方，或流水里真实出现过的人。
+  if (name && !ownerNamed && !peerNamed && !(names?.has?.(name) ?? false)) return ''
+  if (digits.length >= 5 && digits !== String(botQQ)) {
+    // 没有对象名时不接受模型单方面提供的 about_qq：群聊里「QQ 恰好是已知发言人」
+    // 也不足以证明这条事实是在说那个人，宁可留空按普通条目衰减。
+    const ok = ownerNamed
+      ? digits === String(ownerQQ)
+      : peerNamed
+        ? digits === privatePeer
+        : Boolean(name) && (qqByName?.get?.(name) ?? '') === digits
+    return ok ? digits : ''
+  }
+  if (!privatePeer || !name) return ''
+  if (ownerNamed) return String(ownerQQ) === privatePeer ? privatePeer : ''
+  if (name === '对方') return privatePeer
+  return (qqByName?.get?.(name) ?? '') === privatePeer ? privatePeer : ''
+}
+
 export function createMemoryExtractor({ dsh, getConfig, relatedTo, commit, isActive, addMany, reflect, batchState, scopeOf, recoveryError, log, consolidation }) {
   let consolidationBusy = false
   const dayKey = (date = new Date()) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
@@ -87,6 +146,8 @@ export function createMemoryExtractor({ dsh, getConfig, relatedTo, commit, isAct
     const source = chatId === 'qzone' ? '下面是 QQ 空间里的动态（好友发的说说、别人给你的评论、你的回复）' : '下面是一段聊天'
     const related = relatedTo(chatId, transcript)
     const known = new Map(related.map((item) => [item.id, item]))
+    // 流水里出现过的人名/QQ：给 resolveEntryAbout 判「about 指的是人还是产品」用。
+    const speakers = collectSpeakers(transcript)
     let entries = null
     let parseError = null
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -155,7 +216,10 @@ export function createMemoryExtractor({ dsh, getConfig, relatedTo, commit, isAct
         const aboutText = String(item.about || '')
         if (identity.selfRefRegex.test(aboutText) || identity.wakeWords.includes(aboutText.trim())) continue
         const qq = String(item.about_qq ?? '').replace(/\D/g, '')
-        const about = qq.length >= 5 && qq !== String(cfg.botQQ) ? qq : chatId.startsWith('private:') ? chatId.slice(8) : ''
+        const about = resolveEntryAbout({
+          aboutText, qq, chatId,
+          ownerName: cfg.ownerName || '主人', ownerQQ: String(cfg.ownerQQ ?? ''), botQQ: cfg.botQQ, speakers,
+        })
         const before = batch ? batch.length : 0
         const committed = await commit(item, { chatId, cfg, known, about, batch })
         const queued = batch && batch.length > before
