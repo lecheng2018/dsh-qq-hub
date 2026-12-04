@@ -42,6 +42,18 @@ test('主模型不能看图时，modular 同样获得辅助模型转述而不是
   assert.equal(calls[0].provider, 'helper')
 })
 
+test('辅助视觉只把 maxImages 内实际描述的图片标记为已消费', async () => {
+  const { vision } = fixture()
+  const first = { ...imageBlock, url: `base64://${png.toString('base64')}` }
+  const second = { ...imageBlock, url: `base64://${Buffer.concat([png, Buffer.from([1])]).toString('base64')}` }
+  const consumed = []
+  await vision.admit([first, second], {
+    nickname: '甲', hint: '', cfg: { ...config(), visionHelper: { ...config().visionHelper, maxImages: 1 } },
+    onImageAdmission: (event) => { if (event.consumed) consumed.push(event.source.url) },
+  })
+  assert.deepEqual(consumed, ['base64://first'])
+})
+
 test('未配置辅助模型时明确说明看不到，视觉开启时保留附件登记路径', async () => {
   const { calls, vision } = fixture()
   const blind = await vision.admit([imageBlock], { nickname: '主人', hint: '', cfg: config(false) })

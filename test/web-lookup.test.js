@@ -18,6 +18,8 @@ import { join } from 'node:path'
 import webLookup, { readWebQaEnv, sanitizeLookupQuery, fenceLookupResults, LOOKUP_TOOL } from '../src/modules/web-lookup/index.js'
 import { createModules } from '../src/core/modules.js'
 import { createModularCore } from '../src/host/modular-core.js'
+import { createReplyDelivery } from '../src/chat/reply-delivery.js'
+import { createLookupTurns } from '../src/modules/web-lookup/turn-evidence.js'
 import { createFakeDsh } from './helpers/fake-dsh.js'
 
 const noop = () => {}
@@ -48,18 +50,30 @@ function loadModule({ cfg, web, hub = {}, envKeep = false } = {}) {
   const groupChat = { chatId: 'group:777', kind: 'group', groupId: '777', userId: '', nickname: '' }
   const tool = tools.map((fn) => fn({ chat: groupChat, level: 'group', sessionId: 's1' })).find((t) => t?.name === LOOKUP_TOOL)
   const ruleText = rules.map((fn) => (typeof fn === 'function' ? fn('social', cfg) : fn)).filter(Boolean).join('\n')
+  const sessionEvent = (type, data) => listeners.get('session/event')?.({ id: 's1' }, { type, data })
+  const moduleEvent = (name, ...args) => { for (const [eventName, fn] of events) if (eventName === name) fn(...args) }
+  const start = (turn, extra = {}) => {
+    moduleEvent('prompt', [], { chat: groupChat, sessionId: 's1', ...extra })
+    sessionEvent('turn/start', { turn })
+  }
+  const complete = (text, turn) => {
+    sessionEvent('assistant/message', { turn, message: { content: [{ type: 'text', text }] } })
+    sessionEvent('turn/end', { turn, reason: { kind: 'completed' } })
+  }
+  start(1)
   return {
     api,
     tool,
     ruleText,
     toolsCount: tools.length,
     emitEvent: (name, ...args) => listeners.get(name)?.(...args),
-    emitTurnEnd: () => listeners.get('session/event')?.({ id: 's1' }, { type: 'turn/end', data: { reason: { kind: 'completed' } } }),
+    sessionEvent, moduleEvent, start, complete,
+    emitTurnEnd: () => sessionEvent('turn/end', { reason: { kind: 'completed' } }),
     emitReply: (text, info = {}) => {
       let cur = text
       for (const [name, fn] of events) {
         if (name !== 'reply') continue
-        const r = fn(cur, { chatId: 'group:777', userText: '', ...info })
+        const r = fn(cur, { chatId: 'group:777', turnId: 'qq-turn-1', userText: '', ...info })
         if (r === null) return null
         if (typeof r === 'string') cur = r
       }
@@ -139,11 +153,15 @@ test('③ 每群每小时预算：超过 perHour 就拒，且不再打到底座'
   const web = OK_WEB({ search: async (args) => { calls.push(args); return { sources: [{ title: 'x', url: 'https://example.com/x', snippet: 'y' }], truncated: false } } })
   const m = loadModule({ cfg: cfgWith({ enabled: true, perHour: 2, timeoutMs: 15000 }), web })
   for (let i = 0; i < 2; i++) {
-    m.emitTurnEnd() // 每回合解锁一次
+    if (i > 0) {
+      m.emitTurnEnd()
+      m.start(i + 1)
+    }
     const r = await m.tool.execute({ query: `问题 ${i}` }, {})
     assert.equal(r.ok, true, `前两次应放行：${JSON.stringify(r)}`)
   }
   m.emitTurnEnd()
+  m.start(3)
   const denied = await m.tool.execute({ query: '问题 3' }, {})
   assert.equal(denied.ok, false, '超出每小时预算必须拒绝')
   assert.match(denied.message, /查太多|这会儿/, '拒绝要成人话')
@@ -167,6 +185,7 @@ test('③ 单回合最多 2 次：同词拒、换词放行、第三次拒，turn
   assert.equal(third.ok, false, '本回合已到 perTurn 上限')
   assert.equal(calls.length, 2, '到顶后不许再打底座')
   m.emitTurnEnd()
+  m.start(2)
   const fourth = await m.tool.execute({ query: '第四个问题' }, {})
   assert.equal(fourth.ok, true, 'turn/end 之后下一回合可以查')
 })
@@ -177,6 +196,7 @@ test('④ query 清洗并截断到 ≤120 字（不把整段群聊流水外传�
   const m = loadModule({ cfg: cfgWith({ enabled: true, perHour: 6, timeoutMs: 15000 }), web })
   const flood = Array.from({ length: 40 }, (_, i) => `群友${i}：这一句是水群流水第 ${i} 条`).join('\n')
   m.emitTurnEnd()
+  m.start(2)
   await m.tool.execute({ query: flood }, {})
   assert.equal(seen.length, 1)
   assert.ok(seen[0].length <= 120, `query 必须截断到 120 字以内，实际 ${seen[0].length}`)
@@ -414,6 +434,23 @@ test('⑥ 模块登记进 BUILTINS，且真实链路里只有 enabled 才把工�
   }
 })
 
+test('结束后的迟到工具调用不检索，也不消耗小时预算', async () => {
+  const calls = []
+  const m = loadModule({
+    cfg: cfgWith({ enabled: true, perHour: 1, timeoutMs: 15000 }),
+    web: OK_WEB({ search: async (args) => { calls.push(args); return { sources: [], truncated: false } } }),
+  })
+  m.emitTurnEnd()
+  const late = await m.tool.execute({ query: '迟到查询' })
+  assert.equal(late.ok, false)
+  assert.match(late.message, /本轮已结束/)
+  assert.deepEqual(calls, [])
+  m.start(2)
+  const current = await m.tool.execute({ query: '正常查询' })
+  assert.equal(current.ok, true)
+  assert.equal(calls.length, 1)
+})
+
 test('⑥ 内容型工具名单里包含 qq_web_lookup（让查完的回答走报告排版）', () => {
   const core = readFileSync(join(ROOT, 'src/host/modular-core.js'), 'utf8')
   const line = core.split('\n').find((l) => l.includes('const CONTENT_TOOL_RE'))
@@ -439,21 +476,27 @@ test('⑨ 有出处的型号/日期：原样放行', async () => {
   const m = loadModule({ cfg: FACT_CFG(), web: FACT_WEB() })
   const r = await m.tool.execute({ query: 'GLM 最新' }, {})
   assert.equal(r.ok, true)
-  const out = m.emitReply('智谱 11月17日 发布了 GLM-4.6，主打agent能力', { userText: 'GLM最新是哪个' })
+  const raw = '智谱 11月17日 发布了 GLM-4.6，主打agent能力'
+  m.complete(raw, 1)
+  const out = m.emitReply(raw, { userText: 'GLM最新是哪个' })
   assert.equal(out, '智谱 11月17日 发布了 GLM-4.6，主打agent能力', '型号和日期都在检索结果里，不该拦')
 })
 
 test('⑨ Claude Fable 幻觉（报告真实事故）：整条替换成诚实话', async () => {
   const m = loadModule({ cfg: FACT_CFG(), web: FACT_WEB() }) // 结果里只有 GLM，没有 Fable
   await m.tool.execute({ query: 'Claude 最新模型' }, {})
-  const out = m.emitReply('Latest Claude model: Claude Fable 5.2 launched Nov 9, 2026', { userText: 'Claude最新模型' })
+  const raw = 'Latest Claude model: Claude Fable 5.2 launched Nov 9, 2026'
+  m.complete(raw, 1)
+  const out = m.emitReply(raw, { userText: 'Claude最新模型' })
   assert.equal(out, '这个我没查到确切出处，怕给你说错，先不乱编', 'Fable 5.2 溯源不到，必须拦')
 })
 
 test('⑨ 复述用户输入里的型号：放行（用户自己提到的算证据）', async () => {
   const m = loadModule({ cfg: FACT_CFG(), web: FACT_WEB() })
   await m.tool.execute({ query: '对比' }, {})
-  const out = m.emitReply('你说的 GPT-6.2 和 GLM-4.6 里，GLM-4.6 是 11月17日 发的', { userText: 'GPT-6.2 和 GLM-4.6 哪个新' })
+  const raw = '你说的 GPT-6.2 和 GLM-4.6 里，GLM-4.6 是 11月17日 发的'
+  m.complete(raw, 1)
+  const out = m.emitReply(raw, { userText: 'GPT-6.2 和 GLM-4.6 哪个新' })
   assert.match(out, /GPT-6.2/, 'GPT-6.2 来自用户输入，不该误判为幻觉')
 })
 
@@ -466,15 +509,178 @@ test('⑨ 本轮没检索：不启用溯源（避免误伤无关回合）', () =
 test('⑨ mode=log 只记日志不拦截；enabled=false 关闭', async () => {
   const logMode = loadModule({ cfg: FACT_CFG({ mode: 'log' }), web: FACT_WEB() })
   await logMode.tool.execute({ query: 'Claude 最新' }, {})
+  logMode.complete('Claude Fable 5.2', 1)
   assert.equal(logMode.emitReply('Claude Fable 5.2', { userText: '' }), 'Claude Fable 5.2', 'log 模式只告警不拦截')
 
   const offMode = loadModule({ cfg: FACT_CFG({ enabled: false }), web: FACT_WEB() })
   await offMode.tool.execute({ query: 'Claude 最新' }, {})
+  offMode.complete('Claude Fable 5.2', 1)
   assert.equal(offMode.emitReply('Claude Fable 5.2', { userText: '' }), 'Claude Fable 5.2', 'enabled=false 关闭守卫')
 })
 
 test('⑨ [沉默] 与空文本不触发溯源', async () => {
   const m = loadModule({ cfg: FACT_CFG(), web: FACT_WEB() })
   await m.tool.execute({ query: 'Claude 最新' }, {})
+  m.complete('[沉默]', 1)
   assert.equal(m.emitReply('[沉默]', { userText: '' }), '[沉默]')
+  assert.equal(m.emitReply('Fable 5.2'), 'Fable 5.2')
+})
+
+const latestQuestion = { userText: '目前最新模型是哪一个？' }
+
+test('20:46 报告顺序冲突：依执行轨迹回放 T3 两查、T4 未查、T5 再查，分别核对原文和实发', async () => {
+  // open-issues 摘要将 T3 记为未查；执行报告有两次工具返回。night 汇总记录了旧版 T3 网关实发兜底。
+  // Queries 按执行报告原文回放；搜索结果只显示了截断摘录，因此下方带 URL 的摘要为合成最小来源，非底座原文。
+  const replay = [
+    { turn: 3, question: 'openai有什么模型？现在还可以用的', queries: [
+      'OpenAI latest models December 2026 GPT lineup available',
+      'ChatGPT 现有模型 GPT-6 Luna Astra 2026年12月 怎么选',
+    ], sources: [
+      'GPT-6 Astra、Sol、Luna 可用。',
+      'GPT-Image-2 是图像模型。',
+    ], raw: '现在主力就是 GPT-6 一家：Astra 干硬活旗舰，Sol 日常高效款，Luna 免费默认|||图像那边是 GPT-Image-2|||老模型像 4o、o1 那些都在陆续退场了',
+      historicalDelivery: '这个我没查到确切出处，怕给你说错，先不乱编' },
+    { turn: 4, question: '6.几？', queries: [], sources: [], raw: '6.1 Sol 和 6 Astra|||Luna 是免费那个 不带小数' },
+    { turn: 5, question: '才6.1吗？不对吧', queries: ['OpenAI newest model December 2026 GPT-6.2 GPT-7 release'],
+      sources: ['GPT-6.2 Astra and Sol, ChatGPT Work and Codex'],
+      raw: '行吧我记岔了 已经到 6.2 了|||Astra 是旗舰 Sol 是日常款 都在 ChatGPT Work 和 Codex 里|||GPT-7 那边听说在憋 但还没正式发' },
+  ]
+  const queries = []
+  const web = FACT_WEB({ search: async ({ query }) => {
+    queries.push(query)
+    const source = replay.flatMap((step) => step.queries.map((q, index) => [q, step.sources[index]])).find(([q]) => q === query)?.[1]
+    return { sources: source ? [{ title: 'OpenAI model information', url: 'https://example.com/releases', snippet: source }] : [] }
+  } })
+  const cfg = { ...FACT_CFG(), reply: { maxBubbles: 3, groupMaxChars: 240 } }
+  const m = loadModule({ cfg, web })
+  const sent = []
+  const delivery = createReplyDelivery({
+    getConfig: () => cfg, log, hooks: { reply: m.emitReply }, groups: { noteSpeak: noop, noteSpokeInGroup: noop }, sleep: noop,
+    sendText: async (_chatId, text) => { sent.push(text); return { message_id: sent.length } },
+  })
+  const deliveries = []
+  for (const { turn, question, queries: turnQueries, raw } of replay) {
+    const turnId = `qq-turn-${turn}`
+    m.start(turn, { turnId })
+    for (const query of turnQueries) assert.ok((await m.tool.execute({ query })).ok)
+    m.complete(raw, turn)
+    const receipt = await delivery.deliverNow('group:777', raw, { userText: question, own: true, turnId, refs: {}, forceReport: turnQueries.length > 0 })
+    assert.equal(receipt.state, 'sent')
+    assert.equal(receipt.delivered, sent.length)
+    deliveries.push(sent.splice(0))
+    m.moduleEvent('group/result', { chatId: 'group:777', turnId, state: receipt.state })
+  }
+  assert.deepEqual(queries, replay.flatMap((step) => step.queries))
+  assert.deepEqual(deliveries[0], replay[0].raw.split('|||'))
+  assert.ok(!deliveries[0].includes(replay[0].historicalDelivery))
+  assert.match(replay[1].raw, /6\.1 Sol/)
+  assert.match(deliveries[1].join(' '), /还没查到/)
+  assert.doesNotMatch(deliveries[1].join(' '), /6\.1 Sol/)
+  assert.deepEqual(deliveries[2].slice(0, 2), replay[2].raw.split('|||').slice(0, 2))
+  assert.match(deliveries[2].at(-1), /GPT-7.*没有确切出处/)
+})
+
+test('错误、取消、空回复与跳过投递的群回合都释放证据', async () => {
+  const raw = 'GLM-4.6 已经上线'
+  for (const end of ['error', 'cancelled', 'empty-reply', 'reply-drift', 'reply-blocked', 'partial', 'unknown', 'sent']) {
+    const m = loadModule({ cfg: FACT_CFG(), web: FACT_WEB() })
+    await m.tool.execute({ query: 'GLM' })
+    if (end === 'empty-reply') m.complete('', 1)
+    else if (['error', 'cancelled'].includes(end)) m.sessionEvent('turn/end', { turn: 1, reason: { kind: end } })
+    else {
+      m.complete(raw, 1)
+      if (end === 'sent') assert.equal(m.emitReply(raw, latestQuestion), raw, '成功投递先消费本轮来源')
+      m.moduleEvent('group/result', { chatId: 'group:777', turnId: 'qq-turn-1', state: end === 'sent' ? 'sent' : ['partial', 'unknown'].includes(end) ? end : 'skipped', reason: end })
+    }
+    assert.match(m.emitReply(raw, latestQuestion), /还没查到/, end)
+  }
+})
+
+test('检索在取消后返回，不能把旧来源写进新一轮', async () => {
+  let resolveSearch, started
+  const called = new Promise((resolve) => { started = resolve })
+  const pending = new Promise((resolve) => { resolveSearch = resolve })
+  let searchCount = 0
+  const m = loadModule({ cfg: FACT_CFG(), web: FACT_WEB({ search: async () => {
+    if (searchCount++ === 0) { started(); return pending }
+    return { sources: [] }
+  } }) })
+  const lookup = m.tool.execute({ query: 'GLM' })
+  await called
+  m.sessionEvent('turn/end', { turn: 1, reason: { kind: 'aborted' } })
+  m.start(2)
+  resolveSearch({ sources: [{ title: 'GLM-4.6', url: 'https://example.com/old' }] })
+  await lookup
+  const next = await m.tool.execute({ query: 'GLM 最新版本' })
+  assert.equal(next.ok, true, '新轮仍可用查询额度，旧轮请求不能占用它')
+  m.complete('GLM-4.6 已上线', 2)
+  assert.match(m.emitReply('GLM-4.6 已上线', latestQuestion), /还没查到/, '迟到来源不得挂到新轮')
+})
+
+test('带回合 ID 的宿主精确消费；错轮和无回合 ID 的旁路投递均不消耗来源', async () => {
+  const m = loadModule({ cfg: FACT_CFG(), web: FACT_WEB() })
+  m.start(2, { turnId: 'hub-2' })
+  await m.tool.execute({ query: 'GLM' })
+  m.complete('GLM-4.6 已上线', 2)
+  m.moduleEvent('group/result', { chatId: 'group:777', turnId: 'hub-1', state: 'skipped', reason: 'reply-drift' })
+  for (const turnId of [undefined, 'hub-1']) {
+    assert.match(m.emitReply('GLM-4.6 已上线', { ...latestQuestion, turnId }), /还没查到/)
+  }
+  assert.equal(m.emitReply('GLM-4.6 已上线', { ...latestQuestion, turnId: 'hub-2' }), 'GLM-4.6 已上线')
+})
+
+test('回合证据按 session/chat 隔离，忽略旧 turn 事件，reply 仅消费一次', () => {
+  const turns = createLookupTurns()
+  const record = turns.begin('s1', 'group:1', 'hub-1')
+  record.queries.add('first')
+  turns.observe({ id: 's1' }, { type: 'turn/start', data: { turn: 8 } })
+  turns.observe({ id: 's1' }, { type: 'assistant/message', data: { turn: 7, message: { content: [{ type: 'text', text: 'stale' }] } } })
+  turns.observe({ id: 's1' }, { type: 'assistant/message', data: { turn: 8, message: { content: [{ type: 'text', text: 'answer' }] } } })
+  turns.observe({ id: 's1' }, { type: 'turn/end', data: { turn: 7, reason: { kind: 'completed' } } })
+  turns.observe({ id: 's1' }, { type: 'turn/end', data: { turn: 8, reason: { kind: 'completed' } } })
+  assert.equal(turns.take({ chatId: 'group:2', turnId: 'hub-1' }, 'answer'), null, '不同 chat 不可消费')
+  assert.equal(turns.take({ chatId: 'group:1', turnId: 'hub-2' }, 'answer'), null, '错的调度器 turn ID 不可消费')
+  assert.equal(turns.take({ chatId: 'group:1', turnId: 'hub-1' }, 'a paraphrase ending in answer'), null, '无 turnId 旧宿主的正文匹配须精确')
+  assert.equal(turns.take({ chatId: 'group:1', turnId: 'hub-1' }, 'answer').lastText, 'answer')
+  assert.equal(turns.take({ chatId: 'group:1', turnId: 'hub-1' }, 'answer'), null, '同一来源不能重复消费')
+  turns.dispose()
+})
+
+test('同一 QQ 回合内的 DSH 子轮次保留限额和已收集来源', () => {
+  const turns = createLookupTurns()
+  const record = turns.begin('s1', 'group:1', 'hub-1')
+  record.queries.add('first')
+  record.sources.push('source one')
+  turns.observe({ id: 's1' }, { type: 'turn/start', data: { turn: 8 } })
+  turns.observe({ id: 's1' }, { type: 'assistant/message', data: { turn: 8, message: { content: [{ type: 'text', text: 'first step' }] } } })
+  turns.observe({ id: 's1' }, { type: 'turn/start', data: { turn: 9 } })
+  assert.equal(turns.forTool('s1', 'group:1'), record)
+  assert.deepEqual([...record.queries], ['first'])
+  assert.deepEqual(record.sources, ['source one'])
+  turns.observe({ id: 's1' }, { type: 'assistant/message', data: { turn: 9, message: { content: [{ type: 'text', text: 'final answer' }] } } })
+  turns.observe({ id: 's1' }, { type: 'turn/end', data: { turn: 9, reason: { kind: 'completed' } } })
+  assert.equal(turns.take({ chatId: 'group:1', turnId: 'hub-1' }, 'final answer'), record)
+  turns.dispose()
+})
+
+test('旧宿主同群回合串行时，根据最终正文匹配后消费', () => {
+  const turns = createLookupTurns()
+  const record = turns.begin('s1', 'group:1')
+  record.queries.add('first')
+  turns.observe({ id: 's1' }, { type: 'turn/start', data: { turn: 8 } })
+  turns.observe({ id: 's1' }, { type: 'assistant/message', data: { turn: 8, message: { content: [{ type: 'text', text: 'answer' }] } } })
+  turns.observe({ id: 's1' }, { type: 'turn/end', data: { turn: 8, reason: { kind: 'completed' } } })
+  assert.equal(turns.take({ chatId: 'group:1' }, 'unrelated text'), null)
+  assert.equal(turns.take({ chatId: 'group:1' }, 'steered text|||answer').lastText, 'answer')
+  turns.dispose()
+})
+
+test('时效问题未查、无来源概览、日常闲聊和澄清问题', async () => {
+  const m = loadModule({ cfg: FACT_CFG(), web: FACT_WEB({ search: async () => ({ content: 'GLM-4.6', sources: [] }) }) })
+  assert.match(m.emitReply('GLM-4.6 已上线', latestQuestion), /还没查到/)
+  assert.equal(m.emitReply('你想问哪家？', latestQuestion), '你想问哪家？')
+  assert.equal(m.emitReply('我最近也在玩 GLM-4.6', { userText: '最近在忙什么？' }), '我最近也在玩 GLM-4.6')
+  await m.tool.execute({ query: 'GLM' })
+  m.complete('GLM-4.6 已上线', 1)
+  assert.match(m.emitReply('GLM-4.6 已上线', latestQuestion), /还没查到/)
 })

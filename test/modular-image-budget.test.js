@@ -19,10 +19,11 @@ const noopLog = { info() {}, warn() {}, debug() {}, error() {}, child: () => noo
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 /** 最小 DSH：每轮把所有 image 块数出来，按「看到几张图」回一句文本。 */
-function fakeDsh() {
+function fakeDsh({ rejectFollowups = [] } = {}) {
   const listeners = new Set()
   const sessions = []
   const workspaces = [{ id: 'ws', path: 'ws' }]
+  let followupNo = 0
   workspaces.archived = []
   const turns = []
   function makeAgent(id) {
@@ -30,11 +31,14 @@ function fakeDsh() {
       id,
       ctx: { get: () => null },
       followup(msg) {
+        const call = ++followupNo
+        if (rejectFollowups.includes(call)) return Promise.reject(new Error('followup rejected before accepting input'))
         const images = (msg.content || []).filter((c) => c.type === 'image').length
         const texts = (msg.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n')
         turns.push({ sessionId: id, images, texts, contentTypes: (msg.content || []).map((c) => c.type) })
         const session = { id }
         for (const fn of [...listeners]) {
+          fn(session, { type: 'user/message', data: { role: 'user', source: { kind: 'qq-hub' }, content: msg.content } })
           fn(session, { type: 'assistant/message', data: { turn: turns.length, message: { content: [{ type: 'text', text: `看到 ${images} 张图` }] } } })
           fn(session, { type: 'turn/end', data: { turn: turns.length, reason: { kind: 'completed' } } })
         }
@@ -109,6 +113,21 @@ test('图片预算：张数额度用完的新图不进上下文，只留占位�
     assert.equal(dshRaw.turns.length, 1)
     assert.equal(dshRaw.turns[0].images, 2, 'maxImages=2：3 张里只进去 2 张')
     assert.match(dshRaw.turns[0].texts, /1 张图没带进上下文/, '补一句占位文字，别让模型以为图是空白的')
+  } finally { await core.dispose() }
+})
+
+test('图片预算：DSH 接受输入前拒绝时回滚额度，下一轮同图可重试', async () => {
+  const dshRaw = fakeDsh({ rejectFollowups: [1] })
+  const { core } = mkCore(dshRaw, { imageBudget: { maxImages: 1, maxMiB: 12 } })
+  try {
+    await core.dispatchLegacyEvent(msgWithImages(1))
+    await sleep(600)
+    assert.equal(dshRaw.turns.length, 0, '首轮在 DSH 接纳输入前拒绝')
+
+    await core.dispatchLegacyEvent(msgWithImages(1))
+    await sleep(600)
+    assert.equal(dshRaw.turns.length, 1)
+    assert.equal(dshRaw.turns[0].images, 1, '失败前未被 DSH 接收的图片不占后续额度')
   } finally { await core.dispose() }
 })
 

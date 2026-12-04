@@ -1,87 +1,88 @@
-// 回复硬事实溯源（替代已删除的 LLM 核查判官）。
-//
-// 背景（2026-12-03 真实事故）：模型用 qq_web_lookup 搜到一堆与问题无关的结果
-// （官网首页、百度百科、股票页）后，会拿自己训练记忆里的内容冒充「刚搜到的」——
-// 思考里写「I searched and found GPT-5.2 released Dec 11」，但 8 条来源里根本没有。
-// 旧防线是一个 LLM 判官，连续 42 次超时/失败后按「不查」放行，形同虚设，已被主人删除。
-//
-// 这里换成**纯代码**核对：不调用任何模型，不会超时、自己也不会幻觉。
-// 只盯最高频、最该有出处、也最不容易被误伤的两类硬事实：
-//   1. 型号 / 版本词组（GPT-6.2、GLM-5.4、Fable 5.2、Gemini 4 …）——必须能在出处里逐字（归一化后）找到；
-//   2. 带月日的日期（11月17号、12月2日、2026-11-17 …）——出处里得有同一个月日。
-// 刻意**不**核对的，是为了避免误伤：
-//   · 独立小数 / 大数字（1.5 小时、104 万、700 多人）——模型会换算、约数，误伤率太高；
-//   · 纯英文代号（Astra、Neon、Loop Transformer）——普通英文词太多，只核对它们带数字的形式；
-//   · 不带月份的日子（「11 号」「前天」「上个月底」）——无法确定月份，核对必误伤。
-//
-// 出处（evidence）= 本轮检索围栏文本 + 用户本轮输入。
-// 把用户输入算进去，是因为「复述对方问题里的型号」不算编造（对方问 GPT-6.2，回答里出现 GPT-6.2 天经地义）。
-
-/** 归一化用于型号子串核对：小写、全角转半角、删掉所有非字母数字（连字符/空格/点/中文标点全去掉）。 */
-export function normalizeFactText(s) {
-  return String(s ?? '')
-    .replace(/[＀-￯]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
-    .toLowerCase()
-    .replace(/[^a-z0-9]/g, '')
+// 只核对带版本的已知型号和月日。独立数字、普通英文名、相对时间缺少可靠的匹配边界。
+function canonical(text) {
+  return String(text ?? '').normalize('NFKC').replace(/[‐‑‒–—−]/g, '-')
 }
 
-// 型号 / 版本词组：大写字母开头的型号名 + 一个或多个「分隔符 + 数字版本」。
-// 命中 GPT-6.2、GLM-5.4、Fable 5.2、Gemini 4、Mythos 5.2、GPT-6.2 Astra（取到 GPT-6.2）。
-// 不命中：纯英文词（API、Live、Astra）、小写开头（iPhone 17e）、无分隔（GPT5）、独立小数（1.5 小时）。
-const MODEL_TOKEN_RE = /\b[A-Z][A-Za-z0-9]{1,15}(?:[- ]\d+(?:\.\d+)*)+\b/g
+export function normalizeFactText(text) {
+  return canonical(text).toLowerCase().replace(/[^a-z0-9]/g, '')
+}
 
-// 带月日的日期（三种写法）：12月2号 / 12月2日 / 2026年12月2日 / 2026-12-02。
-const DATE_RES = [
-  /(\d{4})年(\d{1,2})月(\d{1,2})[号日]?/g,
-  /(\d{4})-(\d{1,2})-(\d{1,2})/g,
-  /(\d{1,2})月(\d{1,2})[号日]/g,
-]
+// 先取完整家族与版本，再按 token 比较。版本中的点有意义（5.2、5.20、52 各不相同）。
+const MODEL = /(?<![\w-])(?:GPT(?:[ -]Image)?|ChatGPT|GLM|Gemini|Claude(?:[ -](?:Opus|Sonnet|Haiku))?|Fable|Mythos|Qwen|Llama|Grok|DeepSeek(?:[ -]?[VR])?)[ -]?\d+(?:\.\d+)*(?![\w]|\.\d)(?:[ -](?:Opus|Sonnet|Haiku)\b)?/gi
 
-/** 提取回复里的型号 / 版本词组（原文数组，去重）。 */
 export function extractModelTokens(text) {
-  const out = new Set()
-  for (const m of String(text ?? '').matchAll(MODEL_TOKEN_RE)) out.add(m[0])
-  return [...out]
+  return [...new Set(canonical(text).match(MODEL) || [])]
 }
 
-function addDates(text, set) {
-  for (const re of DATE_RES) {
-    re.lastIndex = 0
-    for (const m of String(text ?? '').matchAll(re)) {
-      const nums = m.slice(1).map((x) => Number(x))
-      const [mo, d] = nums.length === 3 ? [nums[1], nums[2]] : [nums[0], nums[1]]
-      if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) set.add(`${mo}-${d}`)
-    }
-  }
-}
+const modelKey = (token) => token.toLowerCase().replace(/[ -]/g, '').replace(/^claude(opus|sonnet|haiku)([\d.]+)$/, 'claude$2$1').replace(/^claude([\d.]+)(opus|sonnet|haiku)$/, 'claude$1$2')
+const MONTHS = 'Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?'
+const monthNames = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
+const monthNumber = (name) => monthNames.indexOf(name.slice(0, 3).toLowerCase()) + 1
+const englishMD = new RegExp(`\\b(${MONTHS})\\.?[ \\t]+(\\d{1,2})(?:st|nd|rd|th)?(?:,?[ \\t]+(\\d{4}))?\\b`, 'gi')
+const englishDM = new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?[ \\t]+(${MONTHS})\\b\\.?(?:,?[ \\t]+(\\d{4}))?\\b`, 'gi')
 
-/** 从文本里收集所有「月-日」集合（回复与出处共用同一套提取口径）。 */
+/** 明示年份保留为「月-日@年」，省略年份的回复可以由带年份的同一月日佐证。 */
 export function collectDates(text) {
-  const set = new Set()
-  addDates(text, set)
-  return set
+  const dates = new Set()
+  const add = (year, month, day) => {
+    if (+month >= 1 && +month <= 12 && +day >= 1 && +day <= 31) dates.add(`${+month}-${+day}${year ? `@${year}` : ''}`)
+  }
+  const value = canonical(text)
+  for (const [, y, m, d] of value.matchAll(/(?<!\d)(?:(\d{4})年)?(\d{1,2})月(\d{1,2})(?:[号日]|(?!\d))/g)) add(y, m, d)
+  for (const [, y, m, d] of value.matchAll(/(?<!\d)(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)/g)) add(y, m, d)
+  for (const [, m, d, y] of value.matchAll(englishMD)) add(y, monthNumber(m), d)
+  for (const [, d, m, y] of value.matchAll(englishDM)) add(y, monthNumber(m), d)
+  return dates
 }
 
-/**
- * 找出回复里溯源不到的硬事实。
- * @param {string} reply 她的整段回复
- * @param {string} evidence 出处文本（检索围栏 + 用户输入）
- * @returns {string[]} 可疑事实描述；空数组 = 都能溯源，放行
- */
-export function findUnsourcedFacts(reply, evidence) {
-  const evNorm = normalizeFactText(evidence)
-  const evDates = collectDates(evidence)
-  const suspects = []
+function evidenceFacts(evidence) {
+  const models = new Set(extractModelTokens(evidence).map(modelKey))
+  const dates = collectDates(evidence)
+  for (const date of dates) dates.add(date.split('@')[0])
+  return { models, dates }
+}
 
-  for (const token of extractModelTokens(reply)) {
-    const norm = normalizeFactText(token)
-    if (norm && !evNorm.includes(norm)) suspects.push(`型号「${token}」`)
+function suspectsIn(text, { models, dates }) {
+  const suspects = extractModelTokens(text).filter((token) => !models.has(modelKey(token))).map((token) => `型号「${token}」`)
+  for (const date of collectDates(text)) {
+    if (dates.has(date)) continue
+    const [md, year] = date.split('@')
+    suspects.push(`日期「${year ? `${year}年` : ''}${md.replace('-', '月')}日」`)
   }
-
-  const replyDates = collectDates(reply)
-  for (const md of replyDates) {
-    if (!evDates.has(md)) suspects.push(`日期「${md.replace('-', '月')}日」`)
-  }
-
   return suspects
+}
+
+export function findUnsourcedFacts(reply, evidence) {
+  return suspectsIn(reply, evidenceFacts(evidence))
+}
+
+const freshness = /最新|实时|目前|当前|现在|今天|今年|最近|刚发布|\b(?:latest|current|today|recent|real[- ]time)\b/i
+const topic = /模型|版本|发布|价格|多少钱|行情|天气|比分|赛果|比赛|谁赢|获胜|赢家|股票|汇率|股价|新闻|GPT|Claude|Gemini|GLM|\b(?:model|version|release|price|weather|score|news|available)\b/i
+const question = /[?？]|多少|哪[个一种些只位]|有什么|有哪些|是什么|什么|怎么样|如何|是谁|什么时候|能(?:否|不能|用)|可不可以|可用|涨|跌|赢|查(?:一下|一查)|了吗|\b(?:what|when|which|how|check)\b/i
+
+export function asksForCurrentFact(userText, reply) {
+  const text = String(userText || '').trim()
+  // 报告中的短追问「6.几？」没有复述当前模型的话题，只有回答也明确给模型版本才追查。
+  if (/^\d+[.．]几[？?]?$/.test(text)) return /\d+(?:\.\d+)?\s+(?:Astra|Sol|Luna)\b/i.test(reply) || extractModelTokens(reply).length > 0
+  if (/多少钱(?:[呢啊呀？?]|$)/.test(text) && !/(?:花了|用了|当时|那时|以前)/.test(text)) return true
+  return freshness.test(text) && topic.test(text) && (question.test(text) || /(?:最新(?:模型|版本|价格|比分)|latest (?:model|version|price))$/i.test(text))
+}
+
+/** 逐气泡处理确定的断言；一个气泡有疑点时，同轮的其他气泡仍可独立投递。 */
+export function guardLookupReply(reply, evidence, missingLookup) {
+  const facts = evidenceFacts(evidence)
+  const suspects = new Set()
+  const bubbles = reply.split('|||').map((bubble) => {
+    const missing = suspectsIn(bubble, facts)
+    if (missingLookup && !missing.length) {
+      const claim = /\d|最新.{0,8}(是|叫)|(?:已|刚)(?:发布|上线)|(?:目前|现在|当前|最新).{0,12}(?:是|叫|为|有|在|可用|支持|涨到|跌到|达到)|晴天|晴朗|转晴|阴天|多云|小雨|阵雨|雷阵雨|雨夹雪|下雨|下雪|大风|(?:获胜|赢(?:了)?|击败|战胜|胜出|领先|上涨|下跌|涨了|跌了)|\b(?:Astra|Sol|Luna)\b|旗舰款|日常款|免费款|\b(?:released|launched|available|won)\b/i.test(bubble)
+      if (claim) missing.push('本轮未检索当前事实')
+    }
+    if (!missing.length) return bubble
+    for (const item of missing) suspects.add(item)
+    if (missingLookup) return '这轮还没查到可核实的最新信息'
+    if (!reply.includes('|||')) return '这个我没查到确切出处，怕给你说错，先不乱编'
+    return `${missing.join('、')}还没有确切出处`
+  })
+  return { text: bubbles.join('|||'), suspects: [...suspects] }
 }

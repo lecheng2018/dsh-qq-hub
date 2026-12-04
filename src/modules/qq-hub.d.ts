@@ -177,7 +177,7 @@ export interface Events {
    */
   'group/result': (result: GroupResult) => void
   /** 交给她的内容（[{ type: 'text', text }, { type: 'image', ... }]）：返回新数组改写，null 这次不交给她 */
-  prompt: (content: any[], info: { chat: Chat; sessionId: string; senderId?: string; prevText?: string; queryText?: string; steer?: boolean }) => any[] | null | void | Promise<any[] | null | void>
+  prompt: (content: any[], info: { chat: Chat; sessionId: string; senderId?: string; prevText?: string; queryText?: string; steer?: boolean; turnId?: string }) => any[] | null | void | Promise<any[] | null | void>
   /** 这个聊天用哪个模型（同步）：返回 { provider, model, reasoningEffort } */
   model: (selection: ModelSelection | null, chat: Chat) => ModelSelection | void
   /** 她的人格全文（同步）：返回新文字改写 */

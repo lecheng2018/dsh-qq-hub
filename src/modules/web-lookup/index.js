@@ -17,7 +17,9 @@
 
 import { defineTool, str } from '../../tools/tools.js'
 import { neutralizeInboundDsl, stripInvisible } from '../../chat/inbound.js'
-import { findUnsourcedFacts } from './fact-guard.js'
+import { sanitizeOutbound } from '../../chat/reply-sanitize.js'
+import { asksForCurrentFact, guardLookupReply } from './fact-guard.js'
+import { createLookupTurns } from './turn-evidence.js'
 
 export const LOOKUP_TOOL = 'qq_web_lookup'
 /** 环境变量硬覆盖：显式 off/0/false = 强制关闭（优先级高于配置，快速回滚用）。 */
@@ -31,8 +33,6 @@ const OVERVIEW_MAX = 400 // WebSearchResult.content：顶层检索概览
 const DATE_MAX = 40 // WebSearchSource.publishedAt
 const FENCE_MAX = 3400
 const DEGRADE = '当前环境没配好联网检索，先不瞎编'
-const FACT_GUARD_FALLBACK = '这个我没查到确切出处，怕给你说错，先不乱编'
-const FACT_GUARD_WINDOW_MS = 240_000
 
 /** 读灰度开关：只有显式写了 off/0/false 才算关；未设置/乱值 = 交给配置决定（返回 true）。 */
 export function readWebQaEnv(env = process.env) {
@@ -107,9 +107,9 @@ const safeHttpUrl = (u) => {
  *   · 顶层 `content`（检索概览）与 `truncated`（列表被截断）都如实带上，概览同样过 defang；
  *   · 没有任何可核验链接时仍然直说没查到 —— 无来源不冒充证据。
  * @param {unknown} res
- * @returns {string}
+ * @returns {{message: string, evidence: string}}
  */
-export function fenceLookupResults(res) {
+function formatLookupResults(res) {
   const listLike = Array.isArray(res) ? null : res
   const rows = Array.isArray(res)
     ? res
@@ -144,7 +144,7 @@ export function fenceLookupResults(res) {
     ]
     if (overview) lines.push(`外部给的概览（没有来源链接佐证，别当成事实）：${overview}`)
     lines.push('那就如实说不知道或说没查到，别编数字、别把猜测当结论。')
-    return lines.join('\n')
+    return { message: lines.join('\n'), evidence: '' }
   }
 
   const body = usable.map((it, i) => {
@@ -161,7 +161,16 @@ export function fenceLookupResults(res) {
   if (truncated) parts.push('（提示：来源列表被底座截断，可能还有别的没返回。）')
   parts.push(tail)
   const out = parts.join('\n')
-  return out.length > FENCE_MAX ? `${out.slice(0, FENCE_MAX)}…（结果太长已截断）` : out
+  const visible = out.slice(0, FENCE_MAX)
+  const sourceStart = parts.slice(0, overview ? 2 : 1).join('\n').length + 1
+  return {
+    message: out.length > FENCE_MAX ? `${visible}…（结果太长已截断）` : out,
+    evidence: visible.slice(sourceStart, sourceStart + body.join('\n').length),
+  }
+}
+
+export function fenceLookupResults(res) {
+  return formatLookupResults(res).message
 }
 
 export default {
@@ -173,17 +182,12 @@ export default {
     const offs = []
     // 每群（或每个私聊域）每小时检索时刻：纯内存，重启清零，是软预算不是账本
     const hourly = new Map()
-    // 单回合检索状态 { count, query, at }：turn/end 解锁；顺带过期时间防 turn/end 丢失卡死。
-    // 默认允许换关键词再查一次（perTurn=2），第一次结果无关时给一次自救机会，但禁止同词重复。
-    const turnUsed = new Map()
-    // 本轮检索证据：chatId → { text, at }，供 reply 溯源守卫核对紧随其后那条回复。
-    const recentLookup = new Map()
+    const turns = createLookupTurns()
     // chatId 与 reply 钩子的 info.chatId 同口径（group:<id>/private:<id>，见 inbound.js）。
     const chatIdOf = (chat) => String(chat?.chatId || (chat?.kind === 'group' ? `group:${chat.groupId}` : `private:${chat?.userId || 'other'}`))
 
     const now = () => Date.now()
     const hourMs = 3600_000
-    const turnStaleMs = 5 * 60_000
 
     /** 运行时探测宿主的 web 服务：绝不写进 inject（见文件头注释）。 */
     function webService() {
@@ -203,25 +207,17 @@ export default {
       list.push(now())
       hourly.set(key, list)
     }
-    function turnState(sessionId) {
-      const sid = String(sessionId || '')
-      const hit = turnUsed.get(sid)
-      if (!hit) return { count: 0, query: '' }
-      if (now() - hit.at > turnStaleMs) { turnUsed.delete(sid); return { count: 0, query: '' } }
-      return hit
-    }
-    function claimTurn(sessionId, query) {
-      const sid = String(sessionId || '')
-      const prev = turnState(sid)
-      turnUsed.set(sid, { count: prev.count + 1, query, at: now() })
-    }
-
+    offs.push(api.on?.('prompt', (_content, info) => {
+      if (!info?.steer && info?.chat?.chatId && webQaEnabled(api.config())) {
+        turns.begin(info.sessionId, info.chat.chatId, info.turnId)
+      }
+    }))
+    offs.push(api.on?.('group/result', turns.finish))
+    api.onDispose?.(turns.dispose)
     try {
-      const off = api.dsh?.on?.('session/event', (session, event) => {
-        if (event?.type === 'turn/end') turnUsed.delete(String(session?.id || ''))
-      })
-      if (typeof off === 'function') offs.push(off)
-    } catch { /* 旧宿主没有这个事件通道：靠 turnStaleMs 过期兜底 */ }
+      const off = api.dsh?.on?.('session/event', turns.observe)
+      if (typeof off === 'function') { api.onDispose?.(off); offs.push(off) }
+    } catch { /* 旧宿主缺少事件流时，通过下一轮 prompt 和过期时间释放状态 */ }
 
     // ---- 工具：只在开启时挂（关着 = 零 tool call、零规则）----
     offs.push(api.tool(({ chat, level, sessionId }) => {
@@ -235,15 +231,16 @@ export default {
         execute: async (args) => {
           const cfg = api.config() || {}
           if (!webQaEnabled(cfg)) return { ok: false, message: '这会儿联网问答没开着，先不查' }
+          const turn = turns.forTool(sessionId, chatIdOf(chat))
+          if (!turn) return { ok: false, message: '本轮已结束，不能继续检索' }
           const key = scopeKey(chat)
           const perHour = Number(cfg.group?.webQa?.perHour ?? 6)
           if (!budgetAllowed(key, perHour)) return { ok: false, message: '这会儿查太多了，本轮先不查了' }
           const perTurn = Math.max(1, Math.round(Number(cfg.group?.webQa?.perTurn ?? 2)))
-          const ts = turnState(sessionId)
-          if (ts.count >= perTurn) return { ok: false, message: '这一轮查得够多了，先用手上的信息说；还查不到就直说不知道' }
+          if (turn.queries.size >= perTurn) return { ok: false, message: '这一轮查得够多了，先用手上的信息说；还查不到就直说不知道' }
           const query = sanitizeLookupQuery(args?.query)
           if (!query) return { ok: false, message: '要查什么都没说清楚，先问明白再查' }
-          if (ts.count > 0 && ts.query && ts.query === query) {
+          if (turn?.queries.has(query)) {
             return { ok: false, message: '刚才用的就是这个关键词，没查到就说没查到；要再查就换个更具体、带上产品名或型号的说法，别拿同一个词重复查' }
           }
 
@@ -264,18 +261,19 @@ export default {
             const timer = setTimeout(() => reject(new Error(label)), timeoutMs)
             Promise.resolve(pending).then(resolve, reject).finally(() => clearTimeout(timer))
           })
+          turn?.queries.add(query)
           try {
             if (typeof web.searchReady === 'function') {
               const ready = await withGuard(web.searchReady(provider), 'web-ready-timeout')
-              if (!ready) return { ok: false, message: DEGRADE }
+              if (!ready) { turn?.queries.delete(query); return { ok: false, message: DEGRADE } }
             }
             const res = await withGuard(web.search({ query, maxResults: RESULT_MAX, llmProvider: provider }, signal), 'web-search-timeout')
             noteBudget(key)
-            claimTurn(sessionId, query)
-            const fenced = fenceLookupResults(res)
-            recentLookup.set(chatIdOf(chat), { text: fenced, at: now() })
-            return { ok: true, message: fenced }
+            const { message, evidence } = formatLookupResults(res)
+            if (turns.active(turn) && evidence) turn.sources.push(evidence)
+            return { ok: true, message }
           } catch (error) {
+            turn?.queries.delete(query)
             api.log?.debug?.(`群联网检索降级：${error?.code || error?.message || error}`)
             return { ok: false, message: DEGRADE }
           }
@@ -286,33 +284,29 @@ export default {
     // ---- 规则：同样只在开启时注入，关掉逐字回到基线 ----
     offs.push(api.rule((kind, cfg) => {
       if (!webQaEnabled(cfg || {})) return ''
+      const freshness = '明确问最新、目前、实时或最近发生的事实时，必须先调用 qq_web_lookup；如果没有可用的检索结果，只能明确说目前无法核实，不要用记忆补成当前事实。普通闲聊、个人感受、假设问题仍照常回答，不为它们强行检索。'
       if (kind === 'private') {
-        return '- 你被查最新/实时的东西（价格、新闻、版本、比分、攻略）时可以用 qq_web_lookup 查一次再答：年份按消息「【现在】」里的公历年份，查 AI/科技/海外产品优先用纯英文关键词；直接用自己的话说结论，别写「刚查的」「我查了下」「某某说过」；只按带来源的结果说，第一次结果无关就换个更具体、带产品名/型号的英文关键词再查一次，仍查不到就直说不知道，别编数字，别拿同一个词重复查。'
+        return `- 你被查最新/实时的东西（价格、新闻、版本、比分、攻略）时可以用 qq_web_lookup 查一次再答：年份按消息「【现在】」里的公历年份，查 AI/科技/海外产品优先用纯英文关键词；直接用自己的话说结论，别写「刚查的」「我查了下」「某某说过」；只按带来源的结果说，第一次结果无关就换个更具体、带产品名/型号的英文关键词再查一次，仍查不到就直说不知道，别编数字，别拿同一个词重复查。${freshness}`
       }
-      return '- 群里有人认真问事实或时效类问题（价格、新闻、最新版本、比赛结果、攻略、怎么做）时，可以用 qq_web_lookup 查一次再答：年份按消息「【现在】」里的公历年份（别猜旧年份），查 AI/科技/海外产品优先用纯英文关键词；直接用自己的话把结论和要点说清楚，别写「刚查的」「我查了下」「根据搜索」或「某某说过」，也不要主动贴链接或报出处（对方追问出处时再给）；只信带 URL 来源的摘要，查不到或来源没覆盖到就直说不知道，不给确定数字。第一次结果对不上就换个更具体、带产品名/型号的英文词再查一次，仍查不到就说不知道，别重复同一个词，闲聊不需要查。'
+      return `- 群里有人认真问事实或时效类问题（价格、新闻、最新版本、比赛结果、攻略、怎么做）时，可以用 qq_web_lookup 查一次再答：年份按消息「【现在】」里的公历年份（别猜旧年份），查 AI/科技/海外产品优先用纯英文关键词；直接用自己的话把结论和要点说清楚，别写「刚查的」「我查了下」「根据搜索」或「某某说过」，也不要主动贴链接或报出处（对方追问出处时再给）；只信带 URL 来源的摘要，查不到或来源没覆盖到就直说不知道，不给确定数字。第一次结果对不上就换个更具体、带产品名/型号的英文词再查一次，仍查不到就说不知道，别重复同一个词，闲聊不需要查。${freshness}`
     }))
 
-    // ---- 溯源守卫：检索后那条回复若含「检索结果与本轮用户输入都溯源不到」的硬事实，拦下换诚实话 ----
-    // 不调用模型，纯字符串核对（带版本号的型号 / 月日日期），不会像旧 LLM 判官那样超时或再造幻觉。
+    // ---- 溯源守卫：只消费当前 session/turn 的证据，避免聊天级缓存串到下一轮 ----
     offs.push(api.on?.('reply', (text, info) => {
+      const record = turns.take(info, text)
       const cfg = api.config() || {}
-      if (!webQaEnabled(cfg)) return undefined
       const guard = cfg.group?.webQa?.factGuard || {}
-      if (guard.enabled === false) return undefined
-      const chatId = String(info?.chatId || '')
-      const rec = recentLookup.get(chatId)
-      if (!rec) return undefined // 本轮没检索 → 不启用溯源，避免误伤无关回合
-      recentLookup.delete(chatId) // 一次检索只核对紧随其后的一条回复
-      if (now() - rec.at > FACT_GUARD_WINDOW_MS) return undefined
-      const body = String(text || '').trim()
-      if (!body || body === '[沉默]') return undefined
-      const mode = guard.mode === 'log' ? 'log' : 'guard'
-      const evidence = `${rec.text}\n${String(info?.userText || '')}`
-      const suspects = findUnsourcedFacts(body, evidence)
-      if (!suspects.length) return undefined
-      api.log?.warn?.(`[web-lookup] 检索后回复含溯源不到的硬事实：${suspects.join('、')}（mode=${mode}）｜原回复：${body.replace(/\s+/g, ' ').slice(0, 160)}`)
-      if (mode === 'log') return undefined
-      return FACT_GUARD_FALLBACK
+      if (!webQaEnabled(cfg) || guard.enabled === false) return
+      const userText = String(info?.userText || '')
+      const missingLookup = !record?.sources.length && asksForCurrentFact(userText, text)
+      if (!record && !missingLookup) return
+      const visible = sanitizeOutbound(text)
+      if (!visible || visible.trim() === '[沉默]') return
+      const evidence = [...(record?.sources || []), userText].join('\n')
+      const result = guardLookupReply(visible, evidence, missingLookup)
+      if (!result.suspects.length) return
+      api.log?.warn?.(`[web-lookup] ${info.chatId} ${info.turnId || ''} ${missingLookup ? '缺少本轮来源' : '回复溯源'}：${result.suspects.join('、')}`)
+      if (guard.mode !== 'log') return result.text
     }))
 
     return offs.filter(Boolean)

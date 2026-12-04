@@ -27,12 +27,9 @@ export function createToolsMount({
   // 请求约 5.8 MiB、插件内存上限 64 MiB）。关键点：图片块一旦进历史，**之后每一轮都会重新发一遍**，
   // 所以额度得按会话累加着算 —— 每轮重置等于没管。
   //
-  // 额度用完后的新图不再进上下文，只留一句占位文字（不说「看不到」是骗人：确实没带进去）。
-  // 计数在 admit 之前累加（fail-closed）：admit 失败时那几张图也不会进历史，多算一点更安全。
-  //
-  // 已知边界：计数在内存里、按 sessionId 记；插件热重载/重启后从 0 重新算（历史里的图说不清大小）。
-  // 所以它只是「延缓增长」，兜底仍然是 413 自愈换会话。
-  const imageBudget = new Map() // sessionId → { images, bytes }
+  // 图片登记后先预留会话额度；DSH 确认收到用户输入时提交，未接纳输入的失败则回滚。
+  // 状态按 sessionId 保存在内存里，插件重启后仍会从 0 重新估算历史图片用量。
+  const imageBudget = new Map() // sessionId → { images, bytes, reservedImages, reservedBytes }
   const IMAGE_BLOCK_DEFAULT_BYTES = 400 * 1024 // 只有 http(s) 地址、还没下载的图，按 400 KB 估
   const imageBlockBytes = (block) => {
     // 未下载的入站图分两种：已带 data（测试/本地已取字节）、url 是 base64://（内联）。两者都能算准；
@@ -46,35 +43,71 @@ export function createToolsMount({
     const n = Number(block?.bytes)
     return Number.isFinite(n) && n > 0 ? n : IMAGE_BLOCK_DEFAULT_BYTES
   }
-  /** 按会话额度裁掉超出的图片块；返回裁剪后的内容与本次计入的用量。 */
+  /** 按会话额度预留本轮图片；未进入 DSH 输入的 reservation 可回滚。 */
   function trimToImageBudget(content, sessionId, cfg) {
     const budgetCfg = cfg?.imageBudget
-    if (!sessionId || budgetCfg?.enabled === false) return { content, added: { images: 0, bytes: 0 } }
-    if (!Array.isArray(content) || !content.some((b) => b?.type === 'image')) return { content, added: { images: 0, bytes: 0 } }
-    // 配置可能来自 normalize 之前（老配置文件 / 直接注入的 cfg）：缺字段时按默认额度来，
-    // 绝不能因为「没写 imageBudget」就当成 maxImages=0 把所有图都裁掉（那等于凭空关掉看图能力）。
+    if (!sessionId || budgetCfg?.enabled === false) return { content, reservation: null }
+    if (!Array.isArray(content) || !content.some((b) => b?.type === 'image')) return { content, reservation: null }
+    const id = String(sessionId)
     const maxImages = budgetCfg?.maxImages === undefined ? 24 : Math.max(0, Number(budgetCfg.maxImages) || 0)
     const maxMiB = budgetCfg?.maxMiB === undefined ? 12 : Math.max(0, Number(budgetCfg.maxMiB) || 0)
     const maxBytes = maxMiB * 1024 * 1024
-    const used = imageBudget.get(sessionId) || { images: 0, bytes: 0 }
-    let images = used.images
-    let bytes = used.bytes
+    let used = imageBudget.get(id)
+    if (!used) {
+      used = { images: 0, bytes: 0, reservedImages: 0, reservedBytes: 0 }
+      imageBudget.set(id, used)
+    }
+    let images = used.images + used.reservedImages
+    let bytes = used.bytes + used.reservedBytes
     let dropped = 0
     const kept = []
+    const entries = []
     for (const block of content) {
       if (block?.type !== 'image') { kept.push(block); continue }
       const cost = imageBlockBytes(block)
-      // 已经超了就别再加；额度足够才收（同一轮里多张图按顺序收，先到先得）
       if (images + 1 > maxImages || bytes + cost > maxBytes) { dropped++; continue }
       images++
       bytes += cost
+      entries.push({ block, bytes: cost })
       kept.push(block)
     }
-    const added = { images: images - used.images, bytes: bytes - used.bytes }
-    if (added.images > 0) imageBudget.set(sessionId, { images, bytes })
-    if (!dropped) return { content: kept, added }
-    kept.push({ type: 'text', text: `（这一轮有 ${dropped} 张图没带进上下文：本会话的图片额度用完了，只看得到文字。想让她看新图，可以让她重开一个会话。）` })
-    return { content: kept, added }
+    const reservation = entries.length ? { sessionId: id, state: used, entries, active: true } : null
+    if (reservation) {
+      used.reservedImages += entries.length
+      used.reservedBytes += entries.reduce((sum, entry) => sum + entry.bytes, 0)
+    }
+    if (dropped) kept.push({ type: 'text', text: `（这一轮有 ${dropped} 张图没带进上下文：本会话的图片额度用完了，只看得到文字。想让她看新图，可以让她重开一个会话。）` })
+    return { content: kept, reservation }
+  }
+  function releaseReservation(reservation, { commit = false } = {}) {
+    if (!reservation?.active) return
+    reservation.active = false
+    if (imageBudget.get(reservation.sessionId) !== reservation.state) return
+    const images = reservation.entries.length
+    const bytes = reservation.entries.reduce((sum, entry) => sum + entry.bytes, 0)
+    reservation.state.reservedImages = Math.max(0, reservation.state.reservedImages - images)
+    reservation.state.reservedBytes = Math.max(0, reservation.state.reservedBytes - bytes)
+    if (commit) {
+      reservation.state.images += images
+      reservation.state.bytes += bytes
+    }
+  }
+  /** 图片登记可能部分失败：未进入最终 prompt 的图片立即退回额度。 */
+  function settleImageAdmission(reservation, admittedBlocks, { uncertainSources = new Set() } = {}) {
+    if (!reservation?.active) return
+    const admitted = new Set(admittedBlocks || [])
+    const retained = reservation.entries.filter((entry) => admitted.has(entry.block) || uncertainSources.has(entry.block))
+    const released = reservation.entries.filter((entry) => !admitted.has(entry.block) && !uncertainSources.has(entry.block))
+    if (imageBudget.get(reservation.sessionId) === reservation.state) {
+      reservation.state.reservedImages = Math.max(0, reservation.state.reservedImages - released.length)
+      reservation.state.reservedBytes = Math.max(0, reservation.state.reservedBytes - released.reduce((sum, entry) => sum + entry.bytes, 0))
+    }
+    reservation.entries = retained
+    if (!retained.length) reservation.active = false
+  }
+  /** DSH 接受图片输入时提交额度，或回滚未接受的 reservation。 */
+  function settleImageReservation(reservation, commit = false) {
+    releaseReservation(reservation, { commit })
   }
   /** 让一个会话的图片额度归零（换会话/重置时调用）。 */
   function resetImageBudget(sessionId) { if (sessionId) imageBudget.delete(String(sessionId)) }
@@ -204,6 +237,6 @@ export function createToolsMount({
 
   return {
     mountTools, hydrateInboundFiles, hydrateQuotes,
-    trimToImageBudget, resetImageBudget, mountedTools, slowNoticeSent,
+    trimToImageBudget, settleImageAdmission, settleImageReservation, resetImageBudget, mountedTools, slowNoticeSent,
   }
 }

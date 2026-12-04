@@ -1,8 +1,8 @@
 // 群聊提示词上下文拼接。
 //
-// 从 host/modular-core.js 原样搬出（纯结构重构，行为逐行一致），函数体按行切片搬运，未做任何改写。
+// 从 host/modular-core.js 拆出的群聊提示词拼接；群媒体只读并返回待提交 claim。
 // 它只读三份外部状态：群缓冲 groups、配置 getConfig()、群名缓存 groupNames —— 三者都以
-// 活引用/取数函数注入，所以搬走后 execute 主链拿到的 blocks / refs / fedItems 与拆分前同一份
+// 活引用/取数函数注入，所以搬走后 execute 主链拿到的 blocks / refs / fedItems / mediaItems 与拆分前同一份
 // （fed 标记与引用表本来就挂在 groups 里，不是快照）。
 
 import { agoLabel, nowLine } from '../../chat/clockline.js'
@@ -24,8 +24,8 @@ export function createPromptContext({ getConfig, groups, groupNames }) {
     }
     const rawFresh = buf.filter((x) => !x.fed).slice(-20)
     const baseOlder = buf.filter((x) => x.fed).slice(-4)
-    // fed 不在这里标（缺陷：群缓冲静默丢消息）。现只把选中的 rawFresh 作为 fedItems 返回，
-    // 由 execute 在拿到回复后才标 fed；失败路径不标 → 下轮重新作为 fresh 喂入。
+    // fed 不在这里标（缺陷：群缓冲静默丢消息）；只把本轮实际展示的未消费条目作为 fedItems 返回，
+    // 由 execute 在 DSH 接受输入后提交；接纳前失败时保留为 fresh，供下一轮重试。
     const mode = modeOverride || 'must'
     const nowAt = Date.now()
     const triggerMemberIds = new Set((members || []).map((m) => String(m?.messageId || '')).filter(Boolean))
@@ -45,6 +45,9 @@ export function createPromptContext({ getConfig, groups, groupNames }) {
         older = [...baseOlder, ...rawFresh.slice(0, -1)].slice(-4)
       }
     }
+    const selectedItems = [...new Set([...fresh, ...older])]
+    const fedItems = selectedItems.filter((item) => rawFresh.includes(item))
+    const mediaSources = selectedItems.filter((item) => Array.isArray(item.media) && item.media.length > 0)
     const triggerItem = fresh.findLast?.((x) => triggerMemberIds.has(String(x.mid || ''))) || fresh.at(-1) || null
     const ownerQQ = String(getConfig().ownerQQ || '')
     // 昵称也是不可信原文：群昵称可被改成 `<inner>…</inner>`，它会拼进 `昵称(uid)：正文`
@@ -89,8 +92,8 @@ export function createPromptContext({ getConfig, groups, groupNames }) {
     // 每轮群消息不再重复粘贴 686 字说明书；仅在当轮真的出现图片占位或转述时附 1 行按需提醒。
     const hasMediaOrPlaceholder = olderText.includes('（图片/表情）')
       || freshText.includes('（图片/表情）')
-      || members.some((m) => (m?.segments ?? []).some((s) => s?.type === 'image' || s?.type === 'mface'))
-      || fresh.some((x) => Array.isArray(x.media) && x.media.length > 0)
+      || selectedItems.some((item) => (item.media || []).length > 0)
+      || mediaSources.some((x) => Array.isArray(x.media) && x.media.length > 0)
     const hasQuoteRelay = olderText.includes('↳ 转述') || freshText.includes('↳ 转述')
     const tailHints = []
     if (hasMediaOrPlaceholder) {
@@ -106,34 +109,48 @@ export function createPromptContext({ getConfig, groups, groupNames }) {
     // 没触发回合的那几条群消息带的图也在这里补：群缓冲里挂着 image 块，否则她只看得到
     // 「（图片/表情）」文字，而触发轮 members 已经没有原始段可拼（真机：群里看不懂表情包）。
     const extras = []
+    const selectedMediaByItem = new Map()
     const seenMedia = new Set()
     let mediaCount = 0
-    const addMedia = (block) => {
+    const addMedia = (block, item = null) => {
       const url = String(block?.url || '')
-      if (!url || seenMedia.has(url) || mediaCount >= MAX_GROUP_MEDIA) return
+      if (!url || !item) return
+      if (seenMedia.has(url)) {
+        if (!selectedMediaByItem.has(item)) selectedMediaByItem.set(item, new Set())
+        selectedMediaByItem.get(item).add(url)
+        return
+      }
+      if (mediaCount >= MAX_GROUP_MEDIA) return
       seenMedia.add(url)
+      if (!selectedMediaByItem.has(item)) selectedMediaByItem.set(item, new Set())
+      selectedMediaByItem.get(item).add(url)
       mediaCount++
       extras.push(block)
     }
-    for (const m of members) for (const s of (m?.segments ?? [])) {
-      if (s?.type === 'image' || s?.type === 'mface') addMedia({ type: 'image', url: String(s.data?.url || s.data?.file || '') })
-      // 收进来的文件正文/文件名同属入站原文，同样要中和（§4.3 第四落点在 groupPromptContent）。
-      // 注：这一层是**深度防御里的冗余层**——实测摘掉它测试全红不了，因为同一段文本
-      // 已在 :759（源头整块中和）中和过、且 neutralizeInboundDsl 幂等，此处的二次调用
-      // 结果完全相同。保留它是为了「extras 这一路将来若接入别处原文时仍有兜底」，
-      // 不是为了让某项测试变红。真正被断言锁住的是 :759（见 P1-d4/P1-d5）。
-      else if (s?.type === 'text' && s.data?.inboundFile) extras.push({ type: 'text', text: neutralizeInboundDsl(String(s.data.text || '')) })
-      else if (s?.type === 'json') extras.push({ type: 'text', text: neutralizeInboundDsl(cardText(s.data?.data)) })
-      else if (s?.type === 'xml') extras.push({ type: 'text', text: '[卡片消息]' })
-      else if (s?.type && !['text', 'reply', 'at', 'forward'].includes(s.type)) extras.push({ type: 'text', text: `\n[${s.type}]\n` })
+    for (const m of members) {
+      const item = selectedItems.find((candidate) => String(candidate.mid || '') === String(m?.messageId || ''))
+      for (const s of (m?.segments ?? [])) {
+        if (s?.type === 'image' || s?.type === 'mface') {
+          if (item) addMedia({ type: 'image', url: String(s.data?.url || s.data?.file || '') }, item)
+        }
+        // 收进来的文件正文/文件名同属入站原文，同样要中和（§4.3 第四落点在 groupPromptContent）。
+        // 注：这一层是**深度防御里的冗余层**——实测摘掉它测试全红不了，因为同一段文本
+        // 已在 :759（源头整块中和）中和过、且 neutralizeInboundDsl 幂等，此处的二次调用
+        // 结果完全相同。保留它是为了「extras 这一路将来若接入别处原文时仍有兜底」，
+        // 不是为了让某项测试变红。真正被断言锁住的是 :759（见 P1-d4/P1-d5）。
+        else if (s?.type === 'text' && s.data?.inboundFile) extras.push({ type: 'text', text: neutralizeInboundDsl(String(s.data.text || '')) })
+        else if (s?.type === 'json') extras.push({ type: 'text', text: neutralizeInboundDsl(cardText(s.data?.data)) })
+        else if (s?.type === 'xml') extras.push({ type: 'text', text: '[卡片消息]' })
+        else if (s?.type && !['text', 'reply', 'at', 'forward'].includes(s.type)) extras.push({ type: 'text', text: `\n[${s.type}]\n` })
+      }
     }
     // 同一段群里、没单独触发回复的消息也带图：随缓冲条目一起交给模型，最多 4 张。
-    // 取完即清，下一段 older 背景里不会把同一张图反复投喂。
-    for (const x of fresh) {
+    // 这里只读缓冲并暂存媒体 claim；DSH 接受本轮群输入后清理确认消费的图片，未接受时保留重试。
+    for (const x of mediaSources) {
       // 触发轮自己的图已在上面从 members 拼过，别按 URL 再补一份。
-      if (!triggerMemberIds.has(String(x.mid || ''))) for (const block of x.media || []) addMedia(block)
-      delete x.media
+      if (!triggerMemberIds.has(String(x.mid || ''))) for (const block of x.media || []) addMedia(block, x)
     }
+    const mediaItems = [...selectedMediaByItem].map(([item, urls]) => ({ item, urls: [...urls] }))
     const direct = fresh.filter((x) => x.direct)
     const directSenders = new Set(direct.map((x) => x.uid))
     const target = directSenders.size === 1 ? direct.at(-1) : null
@@ -145,7 +162,7 @@ export function createPromptContext({ getConfig, groups, groupNames }) {
     const freshLastAt = Number(freshLast?.t) || nowAt
     const query = fresh.map((x) => x.text).filter(Boolean).join('\n')
     const speakers = [...new Set(fresh.map((x) => String(x.uid)).filter(Boolean))]
-    return { blocks: [{ type: 'text', text: head }, ...extras], mode, autoReply, triggerReply, freshLast, freshLastAt, query, speakers, fedItems: rawFresh }
+    return { blocks: [{ type: 'text', text: head }, ...extras], mode, autoReply, triggerReply, freshLast, freshLastAt, query, speakers, fedItems, mediaItems }
   }
 
   return { groupPromptContent }
