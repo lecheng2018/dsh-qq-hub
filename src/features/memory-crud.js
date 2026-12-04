@@ -3,7 +3,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { withPersonaId, isSubjectiveEntry, effectivePersonaId } from './memory-persona-track.js'
-import { TOTAL_CAP, contradicts, evictScopeItems, quotaForScope, search, similarity, tokenize } from './memory-core.js'
+import { TOTAL_CAP, contradicts, evictScopeItems, isUnverifiedMemory, quotaForScope, search, similarity, tokenize } from './memory-core.js'
 import { isValidScope } from './memory-scope.js'
 import { serializeMarkdownArchive, parseMarkdownArchive, diffRoundTrip, MEMORY_FORMAT } from './memory-markdown.js'
 
@@ -145,7 +145,7 @@ export function createMemoryCrud({ getConfig, log, session, indexCache, derived,
       evidence: String(evidence || '').slice(0, 200),
       title: cleanTitle(title),
       ...(String(speaker || '').trim() ? { speaker: String(speaker).trim().slice(0, 40) } : {}),
-      ...(entryStatus === 'hearsay' || entryStatus === 'guess' ? { status: entryStatus } : {}),
+      ...(entryStatus === 'direct' || entryStatus === 'hearsay' || entryStatus === 'guess' ? { status: entryStatus } : {}),
       ...(personaId ? { personaId: String(personaId).trim() } : {}),
     }
 
@@ -199,14 +199,15 @@ export function createMemoryCrud({ getConfig, log, session, indexCache, derived,
       if (pinned) dup.pinned = 1
       // 来源归因合并：绝不让 guess/hearsay 反向降级已确认的 direct 记忆；
       // 仅当原条目非 direct，或正文被非降级事实覆盖时更新 status/speaker。
-      const dupIsDirect = !dup.status || dup.status === 'direct'
+      const dupIsDirect = !isUnverifiedMemory(dup)
       const incomingIsDowngrade = entryStatus === 'hearsay' || entryStatus === 'guess'
       if (!dupIsDirect) {
         if (incomingIsDowngrade) {
           dup.status = entryStatus
           if (String(speaker || '').trim()) dup.speaker = String(speaker).trim().slice(0, 40)
         } else {
-          delete dup.status
+          if (entryStatus === 'direct') dup.status = 'direct'
+          else delete dup.status
           if (String(speaker || '').trim()) dup.speaker = String(speaker).trim().slice(0, 40)
         }
       } else if (textReplaced && !incomingIsDowngrade) {

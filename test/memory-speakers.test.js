@@ -23,8 +23,8 @@ before(() => {
 const G = { chatId: 'group:30003', kind: 'group', groupId: '30003' }
 
 test('说话人消解：A 在说话，问「他养了什么」召回 A 的记忆', () => {
-  store.add({ text: '我养了一只柯基叫馒头', about: '30000001', importance: 0.7, source: 'tool', chatId: G.chatId, scope: 'group:30003' })
-  store.add({ text: '我周末要去爬黄山', about: '30000002', importance: 0.7, source: 'tool', chatId: G.chatId, scope: 'group:30003' })
+  store.add({ text: '我养了一只柯基叫馒头', about: '30000001', importance: 0.7, source: 'user', chatId: G.chatId, scope: 'group:30003' })
+  store.add({ text: '我周末要去爬黄山', about: '30000002', importance: 0.7, source: 'user', chatId: G.chatId, scope: 'group:30003' })
   const hint = store.recallHint(G, '他养的是什么宠物啊', '', { sessionId: 'sess-A' })
   assert.ok(hint.includes('柯基'), 'A 的宠物记忆要被召回，实际：' + hint.slice(0, 80))
 })

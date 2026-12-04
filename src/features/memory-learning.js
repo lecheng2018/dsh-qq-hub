@@ -3,7 +3,7 @@ import { askModel } from '../core/llm.js'
 import { readChatLogSource } from '../chat/chat-log.js'
 import { consolidate as dreamConsolidateFacts } from './memory-dream.js'
 import { createMemoryExtractor } from './memory-extractor.js'
-import { similarity, whenText } from './memory-core.js'
+import { similarity, whenText, isProfileFact, profileSourcesTrusted } from './memory-core.js'
 import { createMemoryReflection } from './memory-reflection.js'
 import { createMemoryStyle } from './memory-style.js'
 import { characterName, resolveCharacterIdentity } from '../persona/identity-context.js'
@@ -120,17 +120,14 @@ export function createMemoryLearning({
     // scope 为空必须拒绝（fail-closed）：兜不住空 scope 就退化成全库，跨域污染重演。
     if (!String(scope || '').trim()) throw new Error('没说清用哪个作用域的记忆（private:/group:/global），拒绝重写')
     const sourceState = load()
-    const sourceRev = sourceState.rev || 0
-    const mine = sourceState.items
-      .filter((m) => !m.invalidAt && String(m.about) === String(qq))
-      .filter((m) => String(m.scope || '') === String(scope))
-      // 传闻不进人物档案（上游 607090a 语义，fail-closed 加固）：听来的话不塑造对一个人的印象，
-      // 但仍留在普通记忆召回里（memoryLine 带「听X说」标注，模型自己知道分寸）。
-      .filter((m) => m.status !== 'hearsay')
+    const profileFacts = (items) => items
+      .filter((m) => isProfileFact(m) && String(m.about) === String(qq) && String(m.scope || '') === String(scope))
       .sort((a, b) => a.at - b.at)
+    const mine = profileFacts(sourceState.items)
     if (mine.length < 3) return false
     const name = mine.filter((m) => m.aboutName).at(-1)?.aboutName || ''
-    const old = profileOf(qq, scope)?.text || ''
+    const previous = profileOf(qq, scope)
+    const old = profileSourcesTrusted(previous, sourceState.items) ? previous?.text || '' : ''
     const identity = resolveCharacterIdentity(scope, cfg)
     const charName = identity.name
     let out = ''
@@ -154,7 +151,12 @@ export function createMemoryLearning({
     if (/编程助手|请告诉我你要|需要我帮你做什么|没有收到具体的/.test(text)) {
       throw new Error('模型未按要求生成人物小档案')
     }
-      return setDerivedProfile(qq, text, name, scope, mine, sourceRev, identity.id || '')
+    const live = load()
+    if (live.rev !== sourceState.rev) {
+      const current = profileFacts(live.items)
+      if (current.length !== mine.length || current.some((m, i) => m.id !== mine[i].id || m.text !== mine[i].text || m.aboutName !== mine[i].aboutName)) return false
+    }
+    return setDerivedProfile(qq, text, name, scope, mine, live.rev || 0, identity.id || '')
     } finally {
       task.cleanup()
     }
@@ -181,6 +183,7 @@ export function createMemoryLearning({
     const op = String(x.op || 'add')
     const target = known.get(String(x.id || '').replace(/^#/, ''))
     if (op === 'update' && target && target.source !== 'panel') {
+      if (String(target.about || '') !== String(about || '')) return false
       // 审计 M-1（2026-12-02）：跨作用域禁改——群聊提炼拿得到主人的私聊相关条目，
       // 不拦的话「群友起哄」能直接改写主人私聊记忆（outdated 分支由 supersede
       // 内部同作用域校验兜底，update 没有那道闸，在这补）。
@@ -188,6 +191,7 @@ export function createMemoryLearning({
       return revise(target.id, x.text, x.importance)
     }
     if (op === 'outdated' && target) {
+      if (String(target.about || '') !== String(about || '')) return false
       // 审计整改（#293 review）：outdated 与 update 同口径的显式同作用域校验——
       // 不能把兜底交给 supersede 内部的 scope 回退（scopeFromChatId 推不出时传空串，
       // supersede 会拿 target.scope 当新事实作用域，等于放行跨域改写）。
@@ -216,7 +220,8 @@ export function createMemoryLearning({
       tags,
       importance: x.importance ?? 0.5,
       source: 'auto',
-      status: 'guess',
+      // 自动提炼只有通过证据准入的候选才会带 direct；其余历史路径仍按未核实落库。
+      status: x.status === 'direct' ? 'direct' : 'guess',
       chatId,
       scope: scopeFromChatId(chatId),
       evidence: x.evidence,
@@ -321,7 +326,7 @@ export function createMemoryLearning({
       }
       const rows = typeof listFor === 'function' && want.length ? listFor(want, { limit: 2000 }) : []
       const facts = (Array.isArray(rows) ? rows : [])
-        .filter((f) => f && f.id && f.text && !f.invalidAt)
+        .filter((f) => f && f.id && f.text && isProfileFact(f))
         .map((f) => ({
           id: String(f.id),
           text: String(f.text),

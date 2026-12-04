@@ -18,10 +18,10 @@ const dsh = {
       asked.push({ system, text })
       let out = '[]'
       if (system.includes('整理长期记忆') && text.includes('戒辣')) {
-        const id = (text.match(/#(\w+) [^\n]*喜欢吃辣/) || [])[1]
+        const id = (text.match(/#(\w+) [^\n]*我喜欢吃辣/) || [])[1]
         out = JSON.stringify([{ op: 'outdated', id, text: '小明戒辣了', about: '小明', importance: 0.6 }])
       } else if (system.includes('人物小档案')) out = '小明是主人，最近戒辣了，爱钓鱼'
-      else if (system.includes('整理长期记忆')) out = text.includes('看海') ? '[{"text":"阿花周末去看海了","about":"阿花","about_qq":"30000003","importance":0.5}]' : text.includes('辣') ? '[{"text":"小明喜欢吃辣","about":"小明","importance":0.6}]' : '[]'
+      else if (system.includes('整理长期记忆')) out = text.includes('看海') ? '[{"text":"阿花周末去看海了","about":"阿花","about_qq":"30000003","importance":0.5}]' : text.includes('辣') ? '[{"text":"我喜欢吃辣","evidence":"我喜欢吃辣","about":"主人","about_qq":"10000001"}]' : '[]'
       else if (system.includes('{"insights"')) out = '{"insights":["他喜欢被吐槽"],"style":["消息很短，常一句话分几条发","爱用 hhh"]}'
       else if (system.includes('自然会被带上')) out = '["偶尔用 hhh"]'
       else if (system.includes('旧档案')) out = '[{"text":"阿强喜欢钓鱼","about":"阿强","importance":0.7},{"text":"阿花周末去看海了","about":"阿花"}]'
@@ -42,7 +42,7 @@ const hub = {
   prevTextOf: () => hubState.prev || '',
   groupNames: new Map([['777', '测试群']]),
 }
-const line = (text, who = '小明') => ({ chatId: 'private:10000001', who, text })
+const line = (text, who = '小明') => ({ chatId: 'private:10000001', who, ...(who === 'bot' ? {} : { uid: '10000001' }), text })
 const day = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 
 let cfg
@@ -52,7 +52,7 @@ before(async () => {
   process.env.AURABOT_DATA_DIR = mkdtempSync(join(tmpdir(), 'aurabot-mem-'))
   ;({ createMemoryStore } = await import('../src/features/memory.js'))
   ;({ normalize } = await import('../src/core/config.js'))
-  cfg = normalize({ model: { provider: 'p', model: 'm' } })
+  cfg = normalize({ ownerQQ: '10000001', ownerName: '主人', model: { provider: 'p', model: 'm' } })
   mem = createMemoryStore({
     dsh, getConfig: () => cfg, hub, log: { info() {}, warn() {}, debug() {} },
     // 模拟用户场景：人设里明令禁止破折号，但主人自己爱用——看 style 学习会不会把它学回去
@@ -65,15 +65,16 @@ test('默认一天整理两次；老配置的单个时间自动变成两个', ()
   assert.deepEqual(normalize({ memory: { consolidateAt: '03:30' } }).memory.consolidateTimes, ['03:30', '15:30'])
 })
 
-test('整理：提炼记忆、相处经验和说话方式；同一天再整理只处理新增的聊天', async () => {
+test('整理：只提炼有原话证据的稳定事实；相处经验和说话方式不再自动生成', async () => {
   const today = day(new Date())
   // 提取门槛升到 6 行非 bot（2026-11-05 复盘 #2）：流水要够长才进模型
-  logs.set(today, [line('我超爱吃辣'), line('hhh'), line('今天好累'), line('嗯嗯', 'bot'), line('周末想去看电影'), line('还没想好看啥'), line('到时候再说'), line('行，那周五')])
+  logs.set(today, [line('我喜欢吃辣'), line('hhh'), line('今天好累'), line('嗯嗯', 'bot'), line('周末想去看电影'), line('还没想好看啥'), line('到时候再说'), line('行，那周五')])
   let r = await mem.consolidate({ includeToday: true })
   assert.equal(r.ok, true, r.message)
   assert.equal(r.added, 1)
-  assert.equal(mem.insights()[0].list[0].text, '他喜欢被吐槽')
-  assert.deepEqual(mem.styles()['qq:10000001'], ['消息很短，常一句话分几条发', '爱用 hhh']) /* pii-scan:ignore */
+  assert.equal(r.insights, 0)
+  assert.equal(mem.insights().length, 0)
+  assert.equal(mem.styles()['qq:10000001'], undefined) /* pii-scan:ignore */
   assert.ok(logs.has(today), '今天的流水留着（写日记要用）')
 
   // 下午再整理：前面那 4 行不会再交给模型
@@ -81,16 +82,16 @@ test('整理：提炼记忆、相处经验和说话方式；同一天再整理�
   r = await mem.consolidate({ includeToday: true })
   assert.equal(asked.filter((a) => a.system.includes('整理长期记忆')).length, n, '没有新聊天就不再提炼')
 
-  logs.get(today).push(line('周末去爬山'), line('你去不去'), line('hhh 来嘛'), line('爬山带水吗'), line('带了两瓶'), line('那走吧'))
+  logs.get(today).push(line('我喜欢周末爬山'), line('你去不去'), line('我每周都去爬山'), line('爬山带水吗'), line('我习惯带两瓶水'), line('那走吧'))
   await mem.consolidate({ includeToday: true })
-  const styleAsk = asked.find((a) => a.system.includes('{"insights"'))
-  assert.match(styleAsk.system + styleAsk.text, /不得与它冲突/, 'style 学习提示必须带人设护栏')
-  assert.match(styleAsk.system + styleAsk.text, /禁止使用破折号/, '护栏里要有人设的具体禁令')
+  assert.equal(asked.some((a) => a.system.includes('{"insights"')), false, '自动整理不再触发主观反思')
   const last = asked.filter((a) => a.system.includes('整理长期记忆')).at(-1)
-  assert.ok(last.text.includes('爬山') && !last.text.includes('爱吃辣'), '只处理新的那几行')
+  const extracted = last.text.split('【待提取的聊天记录流水】\n')[1] || ''
+  assert.ok(extracted.includes('爬山') && !extracted.includes('我喜欢吃辣'), `只处理新增聊天流水：${last.text}`)
 })
 
-test('说话方式会进到聊天上下文里', () => {
+test('手工确认的说话方式会进到聊天上下文里', () => {
+  mem.setStyle('qq:10000001', ['消息很短，常一句话分几条发', '爱用 hhh']) /* pii-scan:ignore */
   const ctx = mem.contextFor({ kind: 'private', userId: '10000001', chatId: 'private:10000001' }, 's1')
   assert.match(ctx, /说话方式/)
   assert.match(ctx, /hhh/)
@@ -127,7 +128,7 @@ test('经历：她做过的事常驻上下文；群里优先想起正在说话�
   assert.equal(ownerScope[0]?.text, '给主人唱了《小幸运》')
   const ctx = mem.contextFor({ kind: 'private', userId: '10000001', chatId: 'private:10000001' }, 's1')
   assert.match(ctx, /你最近做过的事：刚才给主人唱了《小幸运》/)
-  mem.add({ text: '阿花最近在减肥', about: '30000003', aboutName: '阿花', importance: 0.6, source: 'tool' })
+  mem.add({ text: '阿花最近在减肥', about: '30000003', aboutName: '阿花', importance: 0.6, source: 'user', scope: 'group:555' })
   hubState.text = '今天吃什么'
   hubState.speakers = ['30000003']
   const g = mem.contextFor({ kind: 'group', groupId: '555', chatId: 'group:555' }, 's2')
@@ -150,8 +151,7 @@ test('整理：群聊和空间里的事按 QQ 号记到人头上；空间动态�
   const qz = asked.slice(n).find((a) => a.system.includes('QQ 空间里的动态'))
   assert.ok(qz && qz.text.includes('阿花(30000003)'), '空间流水带着 QQ 号交给模型')
   assert.ok(!asked.slice(n).some((a) => a.system.includes('{"insights"') && a.text.includes('看海')), '空间不回顾相处经验')
-  const hit = mem.list('看海')[0]
-  assert.equal(hit.about, '30000003')
+  assert.equal(mem.list('看海').some((item) => item.about === '30000003'), false, '第三方空间动态不自动写成已核实事实')
 })
 
 test('遗忘：不重要、两个月没想起过的自动记忆忘掉，自己记的和经历不忘', async () => {
@@ -159,7 +159,7 @@ test('遗忘：不重要、两个月没想起过的自动记忆忘掉，自己�
   const old = Date.now() - 90 * 86400_000
   assert.equal(shouldForget({ source: 'auto', importance: 0.4, at: old }), true)
   assert.equal(shouldForget({ source: 'auto', importance: 0.4, at: old, lastHit: Date.now() }), false, '最近被想起过')
-  assert.equal(shouldForget({ source: 'auto', importance: 0.8, at: old }), false, '重要的不忘')
+  assert.equal(shouldForget({ source: 'auto', importance: 0.8, at: old }), true, '未核实的历史自动记忆不因模型重要度保留')
   assert.equal(shouldForget({ source: 'tool', importance: 0.3, at: old }), false)
   // 新语义（移植 surfcore 记忆卡）：经历类也走四档清晰度，90 天后 trace 且衰减到极低 → 会忘
   assert.equal(shouldForget({ source: 'event', importance: 0.3, at: old, ownerQQ: '1' }), true)
@@ -173,6 +173,7 @@ test('想起来的记忆带时间；最近想起了什么有记录（含想不�
   assert.equal(whenText(now - 86400_000, now), '昨天')
   assert.equal(whenText(now - 3 * 86400_000, now), '3 天前')
   assert.equal(whenText(now - 400 * 86400_000, now).startsWith('去年'), true)
+  mem.add({ text: '阿花最近在学习摄影', about: '30000003', aboutName: '阿花', source: 'user', scope: 'private:30000003' })
   hubState.text = '阿花最近怎么样'
   const hint = mem.recallHint({ kind: 'private', userId: '30000003', chatId: 'private:30000003' }, '阿花最近怎么样')
   assert.ok(hint.includes('[今天] [阿花] 阿花'), hint)
@@ -186,6 +187,7 @@ test('想起来的记忆带时间；最近想起了什么有记录（含想不�
 })
 
 test('导入旧档案：挑出候选、去掉已经记过的，勾选后存进去', async () => {
+  mem.add({ text: '阿花周末去看海了', aboutName: '阿花', source: 'import', scope: 'global' })
   const c = await mem.importCandidates('一大段旧档案：阿强喜欢钓鱼。阿花周末去看海了。')
   assert.deepEqual(c.map((x) => x.text), ['阿强喜欢钓鱼'], '阿花看海已经记过，去掉')
   assert.equal(mem.importCommit(c), 1)
@@ -205,8 +207,8 @@ test('遗忘曲线：没被想起的两个月左右淡掉；隔几天就被想�
   assert.equal(shouldForget({ ...base, invalidAt: now - 200 * 86400_000 }, now), true)
 })
 
-test('整理时比对旧记忆：新事实说明旧的过时了，旧的标过时（不删），想起来的是新的', async () => {
-  const old = mem.list('喜欢吃辣').find((m) => m.text === '小明喜欢吃辣')
+test('整理时发现旧记忆冲突：自动提炼不改旧事实，留给用户确认', async () => {
+  const old = mem.list('我喜欢吃辣').find((m) => m.text === '我喜欢吃辣')
   assert.ok(old)
   const today = day(new Date())
   logs.get(today).push(line('我最近戒辣了'), line('胃不好'), line('医生让我少吃'), line('那火锅就别叫我了'), line('好，记下了'), line('改约爬山'))
@@ -215,45 +217,44 @@ test('整理时比对旧记忆：新事实说明旧的过时了，旧的标过�
   assert.ok(asked1.text.includes('#' + old.id), '旧记忆带着编号交给模型比对')
   const all = mem.list('')
   const was = all.find((m) => m.id === old.id)
-  assert.ok(was.invalidAt, '旧的标成过时')
-  const now = all.find((m) => m.text === '小明戒辣了')
-  assert.ok(now && !now.invalidAt)
-  assert.equal(was.supersededBy, now.id)
-  assert.equal(was.supersededText, '小明戒辣了')
-  assert.equal(all.at(-1).id, old.id, '过时的排在最后')
+  assert.equal(Boolean(was.invalidAt), false, '自动提炼不执行 outdated，冲突留给用户确认')
+  assert.equal(all.some((m) => m.text === '小明戒辣了'), false, '未经确认的冲突不自动入库')
   hubState.text = '吃辣'
   const ctx = mem.recallHint({ kind: 'private', userId: '10000001', chatId: 'private:10000001' }, '吃辣')
-  assert.ok(ctx.includes('小明戒辣了') && !ctx.includes('小明喜欢吃辣'), ctx)
-  assert.equal(mem.stats().outdated, 1)
-  assert.equal(mem.restore(old.id).ok, true)
-  assert.ok(!mem.list('').find((m) => m.id === old.id).invalidAt)
+  assert.ok(ctx.includes('我喜欢吃辣'), ctx)
+  assert.equal(mem.stats().outdated, 0)
   mem.remove(old.id)
   hubState.text = ''
 })
 
 test('人物小档案：按这个人的记忆写，聊天时常驻；群里带上正在说话的人', async () => {
-  mem.add({ text: '小明爱钓鱼', about: '10000001', aboutName: '小明', source: 'tool' })
-  mem.add({ text: '小明是程序员', about: '10000001', aboutName: '小明', source: 'tool' })
-  mem.add({ text: '小明养了一只狗', about: '10000001', aboutName: '小明', source: 'tool' })
+  mem.add({ text: '小明爱钓鱼', about: '10000001', aboutName: '小明', source: 'user', scope: 'private:10000001' })
+  mem.add({ text: '小明是程序员', about: '10000001', aboutName: '小明', source: 'user', scope: 'private:10000001' })
+  mem.add({ text: '小明养了一只狗', about: '10000001', aboutName: '小明', source: 'user', scope: 'private:10000001' })
   // buildProfile 现在要求显式 scope（fail-closed）：空 scope 会退化成全库，跨域污染
   await assert.rejects(() => mem.buildProfile('10000001'), /作用域/)
-  assert.equal(await mem.buildProfile('10000001', 'global'), true)
+  assert.equal(await mem.buildProfile('10000001', 'private:10000001'), true)
   assert.equal(mem.profiles()[0].qq, '10000001')
   hubState.text = '在干嘛'
   const p = mem.contextFor({ kind: 'private', userId: '10000001', chatId: 'private:10000001' }, 's6')
   assert.match(p, /你对对方的印象：小明是主人/)
   hubState.speakers = ['10000001']
   const g = mem.contextFor({ kind: 'group', groupId: '7', chatId: 'group:7' }, 's7')
-  assert.match(g, /你对正在说话的人的印象：小明——小明是主人/)
+  assert.doesNotMatch(g, /你对正在说话的人的印象/, '私聊画像不流入群聊')
   await assert.rejects(() => mem.buildProfile('99999999'), /作用域|太少/, '空 scope 拒绝；记忆太少也不写')
   hubState.speakers = []
   hubState.text = ''
 })
 
 test('短句（「嗯嗯」）想不起东西时，连上一句一起找', () => {
-  hubState.text = '嗯嗯'
-  hubState.prev = '你还记得阿强喜欢干啥吗 钓鱼'
-  const ctx = mem.recallHint({ kind: 'group', groupId: '8', chatId: 'group:8' }, '嗯嗯', '你还记得阿强喜欢干啥吗 钓鱼')
+  mem.add({ text: '阿强喜欢钓鱼', about: '30000003', aboutName: '阿强', source: 'user', scope: 'group:8' })
+  hubState.speakers = ['30000003']
+  mem.add({ text: '阿强喜欢钓鱼', about: '30000003', aboutName: '阿强', source: 'user', scope: 'group:8' })
+  hubState.speakers = ['30000003']
+  hubState.speakers = []
+  hubState.text = '？？'
+  hubState.prev = '阿强喜欢钓鱼'
+  const ctx = mem.recallHint({ kind: 'group', groupId: '8', chatId: 'group:8' }, '？？', '阿强喜欢钓鱼')
   assert.match(ctx, /阿强喜欢钓鱼/)
   assert.ok(mem.recalls()[0].hits.some((h) => h.why.includes('（上一句）')))
   hubState.text = ''
@@ -261,7 +262,7 @@ test('短句（「嗯嗯」）想不起东西时，连上一句一起找', () =>
 })
 
 test('相关记忆提示有长度上限（#79：上下文增长优化）', () => {
-  for (let i = 0; i < 20; i++) mem.add({ text: '测试记忆第' + i + '条，内容是阿花喜欢的东西和周末计划', about: '30000003', aboutName: '阿花', importance: 0.5, source: 'tool' })
+  for (let i = 0; i < 20; i++) mem.add({ text: '测试记忆第' + i + '条，内容是阿花喜欢的东西和周末计划', about: '30000003', aboutName: '阿花', importance: 0.5, source: 'tool', scope: 'group:555' })
   const hint = mem.recallHint({ kind: 'group', groupId: '555', chatId: 'group:555' }, '阿花喜欢什么 周末计划')
   assert.ok(hint.length > 0 && hint.length <= 350, 'hint 长度 ' + hint.length)
 })

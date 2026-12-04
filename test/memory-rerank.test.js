@@ -140,9 +140,9 @@ test('集成：recallHintFused 走精排重排，精排失败退回 RRF', async 
   })
   const chat = { kind: 'private', userId: '10002', chatId: 'private:10002' }
   // about 用第三人：避免「关于这个人」加权让 BM25 全命中，候选才能来自向量通道
-  store.add({ text: '红苹果甲', about: '10003', scope: 'private:10002' })
-  store.add({ text: '黄香蕉乙', about: '10003', scope: 'private:10002' })
-  store.add({ text: '紫橘子丙', about: '10003', scope: 'private:10002' })
+  store.add({ text: '红苹果甲', about: '10003', scope: 'private:10002', source: 'user' })
+  store.add({ text: '黄香蕉乙', about: '10003', scope: 'private:10002', source: 'user' })
+  store.add({ text: '紫橘子丙', about: '10003', scope: 'private:10002', source: 'user' })
   await store.vectorBackfill(store.list(''))
   // 查询与三条记忆无字词重叠 → BM25 空，候选全来自向量通道（cos 甲>乙>丙）
   const hint = await store.recallHintFused(chat, ' completely unrelated query ')

@@ -2,6 +2,7 @@
 // 的读写、人设双轨可见性隔离、事实变更/重载失效标记（stale*）及作用域清理。
 
 import { DEFAULT_PERSONA_ID, normalizePersonaId } from './memory-persona-track.js'
+import { isProfileFact } from './memory-core.js'
 
 const SELF_STYLE_KEY = 'self'
 const isSelfStyleKey = (key) => key === SELF_STYLE_KEY
@@ -271,7 +272,7 @@ export function createMemoryDerived({ session, indexCache = {}, getConfig }) {
       if (expectedRev !== undefined && (s.rev || 0) !== expectedRev) {
         // 仅当同一作用域、同一人的有效非传闻来源事实实际变化时才放弃，避免后台无关 addEvent 误杀在途画像写入
         const liveFacts = (s.items || [])
-          .filter((m) => !m.invalidAt && String(m.about) === String(qq) && String(m.scope || '') === String(scope || 'global') && m.status !== 'hearsay')
+          .filter((m) => isProfileFact(m) && String(m.about) === String(qq) && String(m.scope || '') === String(scope || 'global'))
           .sort((a, b) => a.at - b.at)
         const same = Array.isArray(facts)
           && liveFacts.length === facts.length

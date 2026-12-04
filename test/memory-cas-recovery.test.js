@@ -202,7 +202,7 @@ test('memory-extractor.consolidate：全部聊天提炼失败且存在存储错�
   const today = new Date()
   const yest = new Date(today.getTime() - 86_400_000)
   const yestKey = `${yest.getFullYear()}-${String(yest.getMonth() + 1).padStart(2, '0')}-${String(yest.getDate()).padStart(2, '0')}`
-  const lines = Array.from({ length: 6 }, (_, i) => ({ chatId: 'private:10002', who: '小明', text: `有价值的事实 ${i}` }))
+  const lines = Array.from({ length: 6 }, (_, i) => ({ chatId: 'private:10002', who: '小明', text: `我一直喜欢记忆事实 ${i}` }))
   const items = [
     { id: '1', about: '10002', scope: 'private:10002', text: '事实1', at: 1 },
     { id: '2', about: '10002', scope: 'private:10002', text: '事实2', at: 2 },
@@ -231,7 +231,7 @@ test('memory-extractor.consolidate：全部聊天提炼失败且存在存储错�
       load: () => ({ items, profiles: {}, processed: {}, processedSources: {}, lastConsolidate: {} }),
       save: () => { throw new Error('不应该走到末尾 save') },
       chatLogDays: () => [yestKey],
-      chatLogSnapshot: () => ({ records: lines, hash: 'a'.repeat(64) }),
+      chatLogSnapshot: () => ({ records: lines, hash: 'a'.repeat(64), prefixFingerprint: () => 'a'.repeat(64) }),
       buildProfile: async () => { profileCalls++; return true },
       profileKeyOf: (qq, sc) => `${qq}@${sc}`,
       createGenerationSignal: () => ({ signal: new AbortController().signal, isValid: () => true, cleanup: () => {} }),
@@ -271,7 +271,7 @@ test('人设双轨：中文人设 ID 不再塌缩成 dafeiyu，且 recentEventsF
   })
   t.after(() => store.dispose())
 
-  store.add({ text: '剑修觉得青莲茶最清雅', about: '10001', scope: 'private:10001', kind: 'insight', personaId: '清冷剑修', importance: 0.9 })
+  store.add({ text: '剑修觉得青莲茶最清雅', about: '10001', scope: 'private:10001', kind: 'insight', personaId: '清冷剑修', importance: 0.9, source: 'user' })
   store.add({ text: '剑修今日练剑三百回', scope: 'private:10001', source: 'event', kind: 'insight', personaId: '清冷剑修', importance: 0.8 })
   store.add({ text: '猫娘最爱小鱼干喵呜', about: '10001', scope: 'private:10001', kind: 'insight', personaId: '元气猫娘_1', importance: 0.95 })
   store.add({ text: '猫娘今天追了激光笔', scope: 'private:10001', source: 'event', kind: 'insight', personaId: '元气猫娘_1', importance: 0.9 })
@@ -564,15 +564,15 @@ test('梦境巩固：同 label 覆盖更新不重复追加；跳过 group:* 派�
   })
   t.after(() => store.dispose())
 
-  store.add({ text: '主人周末喜欢看科幻电影', topic: '电影', scope: 'private:10001' })
-  store.add({ text: '主人平时常看经典悬疑电影', topic: '电影', scope: 'private:10001' })
+  store.add({ text: '主人周末喜欢看科幻电影', topic: '电影', scope: 'private:10001', source: 'user' })
+  store.add({ text: '主人平时常看经典悬疑电影', topic: '电影', scope: 'private:10001', source: 'user' })
   store.add({ text: '群里大家聊起露营装备推荐', topic: '露营', scope: 'group:20001' })
   store.add({ text: '群友讨论周末露营帐篷选型', topic: '露营', scope: 'group:20001' })
 
   await store.dreamConsolidate()
   assert.equal(store.insights().some((b) => b.key === 'group:20001'), false, '梦境应跳过 group:* 无效派生洞察写入')
 
-  store.add({ text: '主人也收藏了不少动画电影原声', topic: '电影', scope: 'private:10001' })
+  store.add({ text: '主人也收藏了不少动画电影原声', topic: '电影', scope: 'private:10001', source: 'user' })
   await store.dreamConsolidate()
   const bucket = store.insights().find((b) => b.key === 'qq:10001') /* pii-scan:ignore */
   const movieExps = (bucket?.list || []).filter((x) => x.text.startsWith('关于「电影」的共性归纳'))

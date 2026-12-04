@@ -35,7 +35,7 @@ const TARGET = ['阿强上周搬家到了上海浦东', '小雨养了一只橘�
 const NOISE = ['群公告说周末团建', '今天天气不错适合钓鱼', '面馆涨价了两块钱', 'NAS 又断电了一次', '新版本的游戏更新了', '李狗定今天洗了澡']
 
 function seed() {
-  TARGET.forEach((t, i) => store.add({ text: t, about: '1000000' + i, importance: 0.6, source: 'tool', chatId: GROUP.chatId, scope: 'group:30003' }))
+  TARGET.forEach((t, i) => store.add({ text: t, about: '1000000' + i, importance: 0.6, source: 'user', chatId: GROUP.chatId, scope: 'group:30003' }))
   for (let i = 0; i < 60; i++) store.add({ text: NOISE[i % 6] + '（' + i + '）', importance: 0.4, source: 'auto', chatId: GROUP.chatId, scope: 'group:30003' })
 }
 
@@ -59,7 +59,7 @@ test('纯语义提问 top4 命中（基线 1/4 → 3/4，剩 1 例泛问由 reca
 
 test('字面提问 top1 不回退（基线 5/5）', () => {
   const facts = ['阿强喜欢钓鱼每周都去水库', '小雨养了一只橘猫叫团子', '老王在互联网公司做后端', '豆豆的生日是三月十二号', '主人的电脑是 NAS 常断电']
-  facts.forEach((t, i) => store.add({ text: t, about: '2000000' + i, importance: 0.6, source: 'tool', chatId: GROUP.chatId, scope: 'group:30003' }))
+  facts.forEach((t, i) => store.add({ text: t, about: '2000000' + i, importance: 0.6, source: 'user', chatId: GROUP.chatId, scope: 'group:30003' }))
   const qs = ['阿强喜欢什么', '小雨养的猫叫什么', '老王做什么工作', '豆豆生日什么时候', '主人的电脑是什么']
   let ok = 0
   qs.forEach((q, i) => {

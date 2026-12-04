@@ -61,7 +61,10 @@ test('T3.7 reflectImpl 被透传到 learning：整理时用自定义反思，不
   })
   const r = await store.consolidate()
   assert.equal(r.ok, true, `整理应成功：${JSON.stringify(r.failed || [])}`)
-  assert.equal(reflectCalls.length, 1, '自定义 reflectImpl 必须被调用一次')
+  // 自动整理不再顺手生成相处经验（主观推断没有逐条原话证据），手动反思仍走注入实现。
+  assert.equal(reflectCalls.length, 0, '自动整理不得生成相处经验')
+  await store.reflect({ kind: 'private', userId: '10002' }, ['小张：你好'], null)
+  assert.equal(reflectCalls.length, 1, '手动 reflect 必须调用自定义实现')
   assert.equal(reflectCalls[0].chatId, 'private:10002')
   // 默认反思的提示词里会出现 {"insights" 的 JSON 契约；自定义实现生效时不该出现
   assert.equal(prompts.filter((p) => p.includes('{"insights"')).length, 0, '不许再回退调用默认 LLM 反思')

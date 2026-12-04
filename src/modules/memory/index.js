@@ -4,6 +4,7 @@
 
 import { createMemoryStore, memoryLine } from '../../features/memory.js'
 import { createMemoryBus } from '../../features/memory-bus.js'
+import { validateAutomaticMemoryCandidate } from '../../features/memory-quality.js'
 import { currentPersonaText, personaIdFor } from '../../persona/personas.js'
 import { defineTool, str } from '../../tools/tools.js'
 
@@ -97,30 +98,41 @@ export default {
     })
     api.every(60_000, () => memory.tick(), '整理记忆')
 
-    api.tool(({ chat }) => {
+    api.tool(({ chat, sessionId }) => {
       if (!api.config().memory.enabled || chat.kind === 'system') return []
       const current = chat.chatId
       return [
         defineTool({
           name: 'remember',
-          description: '把一件值得长期记住的事记下来（对方的名字、喜好、约定、重要的事）。一条只记一件事；日常琐事不用记；记的时候安静地记，别在回复里说「我记住了」。',
+          description: '记录本轮用户明确说出的稳定事实（长期偏好、禁忌、关系或约定）。必须引用本轮原话作为 evidence；日常琐事、猜测、第三方传闻和无法确认来源的内容不要记录。重要度由系统决定。',
           properties: {
-            text: str('要记住的事，一句话，主语写清楚'),
-            about: str('这件事是关于谁的（名字），可选'),
-            importance: { type: 'number', description: '0~1，约定、关系、核心喜好写高一点，随口一提写低一点，不确定写 0.5' },
+            text: str('根据原话概括的一条稳定事实，主语写清楚'),
+            evidence: str('支持这条事实的本轮用户原话，必须逐字引用'),
           },
-          required: ['text'],
-          execute: async ({ text, about, importance }) => {
+          required: ['text', 'evidence'],
+          execute: async ({ text, evidence }) => {
+            const input = String(api.core?.hub?.lastTextOf?.(sessionId) || '')
+            const turnSpeakers = chat.kind === 'private' ? [String(chat.userId || '')] : [...new Set((api.core?.hub?.speakersOf?.(sessionId) || []).map(String).filter(Boolean))]
+            if (turnSpeakers.length !== 1 || !turnSpeakers[0]) return { ok: false, message: '本轮有多位发言者或无法确认发言者，未保存' }
+            const uid = turnSpeakers[0]
+            const ownerQQ = String(api.config()?.ownerQQ || '')
+            const ownerName = String(api.config()?.ownerName || '主人')
+            const aboutName = uid === ownerQQ ? ownerName : uid
+            const subjectName = chat.kind === 'private' ? aboutName : uid
+            const speaker = `${uid}(${uid})`
+            const candidate = { text, evidence, about: subjectName, about_qq: uid }
+            const validation = validateAutomaticMemoryCandidate(candidate, `${speaker}：${input}`, api.config())
+            if (!validation.ok) return { ok: false, message: '这条记忆没有通过原话/稳定性核验，未保存' }
             const activeMem = api.use('memory')?.store || globalThis.qqHub?.modules?.use('memory')?.store || memory
             return activeMem.add({
-              text,
-              aboutName: about || '',
-              about: chat.kind === 'private' ? chat.userId : '',
-              importance: importance ?? 0.5,
+              text: String(text).trim(),
+              aboutName: candidate.about,
+              about: uid,
+              evidence: validation.evidence,
+              importance: /必须|过敏|严重|禁忌|约定|答应过|请记得|长期|allergic|must|never|promise|remember/i.test(validation.evidence) ? 0.65 : 0.5,
               source: 'tool',
+              status: 'direct',
               chatId: current,
-              // 私聊记的只在这个私聊可见，群里记的只在这个群可见（global 才到处可见）。
-              // 不这样打标，私聊说的「我的猫叫粥粥」会在群里被检索出来 —— 记忆隔离就形同虚设。
               scope: activeMem.scopeOfChat(chat),
             })
           },

@@ -46,6 +46,16 @@ test('明确重要的记忆（importance ≥ 0.65）不遗忘', () => {
   assert.equal(shouldForget(important), false)
 })
 
+test('显式 guess 的主人归属和重要度各自都不能阻止衰减', () => {
+  for (const extra of [{ about: OWNER }, { importance: 0.9 }, { about: OWNER, importance: 0.9 }]) {
+    const guess = at(365, { source: 'auto', status: 'guess', ...extra })
+    assert.equal(clarityOf(guess), 'trace')
+    assert.equal(shouldForget(guess), true)
+    assert.equal(shouldForget({ ...guess, pinned: true }), false)
+    assert.equal(shouldForget({ ...guess, source: 'panel' }), false)
+  }
+})
+
 test('pinned 永不模糊也永不遗忘', () => {
   const p = at(365, { pinned: true })
   assert.equal(clarityOf(p), 'vivid')

@@ -1,7 +1,8 @@
 import { askModel } from '../core/llm.js'
-import { whenText, clarityOf, shouldForget } from './memory-core.js'
+import { memoryLine, clarityOf, shouldForget, isProfileFact, profileSourcesTrusted, similarity } from './memory-core.js'
 import { chatLogCursor, chatLogOffset } from '../chat/chat-log.js'
 import { extractionBatchOf } from './memory-extraction.js'
+import { validateAutomaticMemoryCandidate, isLowSignalConversation } from './memory-quality.js'
 import { resolveCharacterIdentity } from '../persona/identity-context.js'
 
 export const MEMORY_EXTRACTION_CHUNK_LINES = 40
@@ -72,10 +73,10 @@ export function parseMemoryJsonArray(out) {
  * commitExtracted 侧有同作用域硬闸，这里是让模型一开始就别提错。
  */
 export function formatRelatedItems (related) {
-  return related.map((item) => `#${item.id} [${item.scope || 'global'}] [${whenText(item.at)}] ${item.aboutName ? '[' + item.aboutName + '] ' : ''}${item.text}`).join('\n')
+  return related.map((item) => `#${item.id} [${item.scope || 'global'}] ${memoryLine(item)}`).join('\n')
 }
 
-export function createMemoryExtractor({ dsh, getConfig, relatedTo, commit, isActive, addMany, reflect, batchState, scopeOf, recoveryError, log, consolidation }) {
+export function createMemoryExtractor({ dsh, getConfig, relatedTo, commit, isActive, addMany, reflect, batchState, scopeOf, recoveryError, log, consolidation, validateCandidate = validateAutomaticMemoryCandidate }) {
   let consolidationBusy = false
   const dayKey = (date = new Date()) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
   async function extractFacts(chatId, transcript, genSignal = null) {
@@ -96,26 +97,21 @@ export function createMemoryExtractor({ dsh, getConfig, relatedTo, commit, isAct
         cfg,
         system: `你帮一个叫「${identity.name}」的聊天角色整理长期记忆。${source}，说话人后面括号里是 QQ 号。QQ 号是 ${cfg.ownerQQ} 的人是她的${cfg.ownerName || '主人'}。
 
-记什么（三类）：
-1. 人：别人的名字/称呼/身份/关系，喜好和讨厌的东西，雷区和禁忌，近况变化，你们之间的约定。
-2. 她自己攒下的经验教训：踩过的坑、验证过的方法、定下的规矩。
-3. 从看过的内容里学到的可复用知识：结论 + 适用条件 + 出处（哪个视频、哪篇文章、谁转述的）。这类要记，但要记成能直接用的结论，不是「看过某视频」。
+自动提炼的准入原则（优先于模型判断）：只记录本段对话中**当前说话人本人**明确表达的稳定事实，例如长期偏好/禁忌、关系身份、持续约定、反复验证的经验。每条必须给出 evidence：从当前说话人的原话中逐字复制、长度 4~200 字；不得跨消息拼接，不得从机器人回复取证。
 
-不记：寒暄、日常琐事、一次性问答、没人再提的闲聊；不记她自己的人设和喜好（她本来就知道）；不记「今天看了什么」这种浏览流水，只记从里面学到的东西。
+不自动记录：第三方传闻或替别人推断（包括群友、关于主人或其他人的信息）、计划/猜测/性格推断、一次性状态和问答、日常流水、寒暄、附和与笑话。没有可引用的本人原话就输出 []。模型给出的 about_qq 和 importance 都只是待校验候选，不能改变证据来源；自动提炼不会更新/废弃旧记忆，冲突内容留给用户确认。
 
 怎么写：
 - 一条 30 到 60 字，写成一句自然的话，带一个具体细节（数字、店名、原话片段、命令、路径）。
 - 句子本身要说清是谁说的、关于谁，不许用「有人」「群友」「他们」这种模糊主语。别人转述的写清转述关系。
 - 不要字段标签（gist=、detail=、why=）、不要小标题、不要分点，就是一句人话。
-- 正例：「小明不吃香菜，上次点菜挑了十分钟，点外卖记得问他」
-- 正例：「NAS 选盘别碰杂牌混发，企业盘优先，这是 B 站那个搭 RAID 的视频里讲的」
-- 反例：「小明.饮食：gist=不吃香菜；detail=挑十分钟；why=点外卖注意」
-- 反例：「在B站看了《选硬盘搭RAID建Docker》这个视频」` +
-        (related.length ? '\n每条新事实先和「已经记得的事」比一比：全新的写 "op":"add"；是对某条旧记忆的补充或更准确的说法，写 "op":"update"、"id" 填那条的编号、"text" 写合并后的完整说法；和某条旧记忆矛盾、说明那条已经过时（比如以前喜欢现在不喜欢了、换了工作、搬家了、分手了），写 "op":"outdated"、"id" 填旧的编号、"text" 写现在的新事实。拿不准是不是矛盾就当 add；已经记得、没有新信息的不要输出。每条前面的 [作用域] 标明那是哪段对话的记忆：update/outdated 的 id 只能引用与本次对话同一作用域（当前私聊/当前群/当前空间）的条目，绝不能跨作用域去改其他聊天的记忆。' : '') +
-        `只输出 JSON 数组，最多输出 ${attempt === 0 ? MEMORY_EXTRACTION_ENTRY_TARGET : 4} 条最重要的新事实，例如 [{"op":"add","text":"小明不吃香菜，上次点菜挑了十分钟，点外卖记得问他","about":"小明","about_qq":"12345","importance":0.6,"tags":["口味"]}]，tags 可选、最多两个短词，没有值得记的就输出 []。` + (attempt === 0 ? '' : '\n上一次输出被截断或不是合法 JSON。请根据同一段聊天重新作答，只输出闭合的 JSON 数组，最多 4 条，不要解释。'),
+- 正例：说话人原话「我不吃香菜」，输出 {"op":"add","text":"我不吃香菜","evidence":"我不吃香菜","about":"说话人称呼","about_qq":"说话人 QQ"}
+- 不要记录第三方知识、转述、浏览内容或仅由上下文推断的结论。` +
+        (related.length ? '\n每条候选先和「已经记得的事」比一比，只能使用当前对话同一作用域的条目；与已有事实相似或重复就跳过。若发现矛盾或旧事实可能过时，也不要更新/废弃任何旧记忆，留给用户确认。' : '') +
+        `只输出 JSON 数组，最多输出 ${attempt === 0 ? MEMORY_EXTRACTION_ENTRY_TARGET : 4} 条，元素格式：{"op":"add","text":"一句本人明确表达的稳定事实","evidence":"本段逐字原话","about":"说话人称呼","about_qq":"说话人 QQ"}。evidence 必填；不要输出 importance、tags、update 或 outdated。没有合格内容输出 []。` + (attempt === 0 ? '' : '\n上一次输出被截断或不是合法 JSON。请根据同一段聊天重新作答，只输出闭合的 JSON 数组，最多 4 条，不要解释。'),
         text: `【后台离线任务：长期记忆事实提取（非编程任务，切勿作为编码助手或聊天角色回复）】\n` +
-          `你是「${identity.name}」的记忆整理模块。请从下面这段聊天流水里挑出值得长期记住的事实（人物称呼/身份/关系/喜好/雷区/约定、经验教训、可复用知识），主人 QQ 为 ${cfg.ownerQQ}（称呼：${cfg.ownerName || '主人'}）。\n` +
-          `只输出合法 JSON 数组（最多 ${attempt === 0 ? MEMORY_EXTRACTION_ENTRY_TARGET : 4} 条），元素格式：{"op":"add","text":"一句完整人话","about":"对象名字","about_qq":"QQ号","importance":0.6,"tags":["标签"]}；没有值得记的就只输出 []。\n\n` +
+          `你是「${identity.name}」的记忆整理模块。只从当前说话人明确表达的原话中提取值得长期记住的稳定事实（本人长期偏好/禁忌、关系身份、持续约定）；不得提炼第三方传闻、浏览知识、计划或短期状态。主人 QQ 为 ${cfg.ownerQQ}（称呼：${cfg.ownerName || '主人'}）。\n` +
+          `只输出合法 JSON 数组（最多 ${attempt === 0 ? MEMORY_EXTRACTION_ENTRY_TARGET : 4} 条），元素格式：{"op":"add","text":"一句本人自述事实","evidence":"逐字复制的原话","about":"说话人称呼","about_qq":"说话人 QQ"}；没有符合条件的原话就只输出 []。\n\n` +
           (related.length ? `【参考：已经记得的事】\n${formatRelatedItems(related)}\n\n` : '') +
           `【待提取的聊天记录流水】\n${transcript}\n\n` +
           `【任务核心指令（切勿忽略）】\n` +
@@ -149,13 +145,39 @@ export function createMemoryExtractor({ dsh, getConfig, relatedTo, commit, isAct
       // 纯新增一律先入队 batch，循环结束后一次性 addMany —— 过去每条 add() 都 load()+save()，
       // 一次整理 373 条就是 373 次全库序列化 + fsync（还夹带 52 条淘汰日志刷屏）。
       const batch = typeof addMany === 'function' ? [] : null
-      for (const item of entries.slice(0, 12)) {
-        if (!item || !String(item.text || '').trim()) continue
+      for (const candidate of entries.slice(0, 12)) {
+        if (!candidate || !String(candidate.text || '').trim()) continue
+        let item = candidate
         // 「关于她自己」的条目不该落成关于别人的事实：自称正则和唤醒词都由身份中枢给。
-        const aboutText = String(item.about || '')
-        if (identity.selfRefRegex.test(aboutText) || identity.wakeWords.includes(aboutText.trim())) continue
-        const qq = String(item.about_qq ?? '').replace(/\D/g, '')
+        const aboutText = String(item.about || '').trim()
+        if (identity.selfRefRegex.test(aboutText) || identity.wakeWords.includes(aboutText)) continue
+        if (String(item.op || 'add') !== 'add') {
+          log?.debug?.('自动记忆不执行模型提出的 update/outdated，冲突需用户确认')
+          continue
+        }
+        const validation = validateCandidate(item, transcript, cfg)
+        if (!validation.ok) {
+          log?.debug?.(`记忆候选未通过准入，已跳过：${validation.reason}`)
+          continue
+        }
+        item = { ...item, evidence: validation.evidence, about_qq: validation.speakerId }
+        const rawQQ = item.about_qq
+        if (aboutText === (String(cfg.ownerName || '').trim() || '主人')) {
+          // 缺号时 update 会沿用旧条目的归属，add 也可能去重到对方名下。在提交前核对主人身份。
+          if (typeof rawQQ !== 'string' && !Number.isSafeInteger(rawQQ)) continue
+          const claimed = String(rawQQ).trim()
+          if (!/^\d{5,}$/.test(claimed) || claimed !== String(cfg.ownerQQ || '').trim() || claimed === String(cfg.botQQ || '').trim()) continue
+        }
+        const qq = String(rawQQ ?? '').replace(/\D/g, '')
         const about = qq.length >= 5 && qq !== String(cfg.botQQ) ? qq : chatId.startsWith('private:') ? chatId.slice(8) : ''
+        const evidence = validation.evidence
+        const importance = 0.5
+        item = { ...item, about: aboutText, about_qq: validation.speakerId, status: validation.status, evidence, importance }
+        const possibleDuplicate = [...known.values()].some((existing) => String(existing.about || '') === String(validation.speakerId) && similarity(existing.text, item.text) >= 0.6)
+        if (possibleDuplicate) {
+          log?.debug?.('自动记忆与已有事实相似，留待显式更新或人工确认')
+          continue
+        }
         const before = batch ? batch.length : 0
         const committed = await commit(item, { chatId, cfg, known, about, batch })
         const queued = batch && batch.length > before
@@ -189,13 +211,8 @@ export function createMemoryExtractor({ dsh, getConfig, relatedTo, commit, isAct
     }
     if (talk.filter((line) => line.who !== 'bot').length < (isQzone ? 1 : 6)) return { ok: true, skipped: true, message: '内容太少', added: 0, insights: 0 }
     const nonBot = talk.filter((line) => line.who !== 'bot')
-    if (!isQzone && nonBot.length <= 12) {
-      const substantive = nonBot.filter((line) => {
-        const text = String(line.text).trim()
-        if (text.length >= 12) return true
-        return !/^(早|晚上好|中午好|早安|晚安|哈+|嘿+|嗯+|哦+|在吗|在|来了|吃了吗|睡了|哈哈+|呵呵|666+|好滴|好的|OK|ok|行|嗯嗯|诶|欸|？|\?|~|…|。)+[~！!。～\s]*$/.test(text)
-      })
-      if (!substantive.length) return { ok: true, skipped: true, message: '都是寒暄，没什么可记', added: 0, insights: 0 }
+    if (!isQzone && isLowSignalConversation(nonBot)) {
+      return { ok: true, skipped: true, message: '都是寒暄或短期流水，没什么可记', added: 0, insights: 0 }
     }
     const formatLine = (line) => (line.who === 'bot' ? '我' : line.uid ? `${line.who}(${line.uid})` : line.who) + '：' + line.text
     let added = 0
@@ -225,13 +242,9 @@ export function createMemoryExtractor({ dsh, getConfig, relatedTo, commit, isAct
       }
       if (genSignal && !genSignal.isValid()) throw new Error('提炼任务已取消')
       log?.info?.(`从 ${chatId} 的${isQzone ? '空间动态' : '聊天'}里提炼了 ${added} 条新记忆`)
-      // 空间动态与群聊不做自动相处反思：群聊是多人并发讨论，把整个群当单人总结「相处之道」
-      // 极易产出客服式说教 SOP 并顺带生成群黑话风格；群聊仍照常提炼事实记忆与人物档案。
-      if (isQzone || chatId.startsWith('group:')) return { ok: true, added, insights: 0 }
-      const [kind, id] = chatId.split(':')
-      const chat = { kind: 'private', userId: id, nickname: talk.filter((line) => line.who !== 'bot').at(-1)?.who || '' }
-      const insights = await reflect(chat, talk.slice(-120).map((line) => `${line.who === 'bot' ? '我' : line.who}：${line.text}`).join('\n'), genSignal)
-      return { ok: true, added, insights }
+      // 相处经验和风格属于主观推断，目前没有逐条原话证据校验；自动流水整理不得生成并注入。
+      // 手动确认的 insights/styles 仍可用，事实提炼单独受 evidence 准入规则控制。
+      return { ok: true, added, insights: 0 }
     } catch (error) {
       log?.warn?.('提炼记忆失败：', error.message)
       return { ok: false, message: error.message, added, insights: 0 }
@@ -317,11 +330,11 @@ export function createMemoryExtractor({ dsh, getConfig, relatedTo, commit, isAct
       // （显式调用 store.learnSelfStyle() 仍保留兼容，且内部已排除群聊来源）。
       const live = consolidation.load()
       const touched = [...new Set(live.items
-        .filter((item) => item.about && (item.at >= startedAt || (item.invalidAt || 0) >= startedAt))
+        .filter((item) => item.about && ((isProfileFact(item) && item.at >= startedAt) || (item.invalidAt || 0) >= startedAt))
         .map((item) => consolidation.profileKeyOf(item.about, String(item.scope || 'global'))))]
       const count = new Map()
       for (const item of live.items) {
-        if (!item.about || item.invalidAt) continue
+        if (!item.about || !isProfileFact(item)) continue
         const key = consolidation.profileKeyOf(item.about, String(item.scope || 'global'))
         count.set(key, (count.get(key) || 0) + 1)
       }
@@ -329,7 +342,7 @@ export function createMemoryExtractor({ dsh, getConfig, relatedTo, commit, isAct
         .filter(([key, n]) => {
           if (n < 3 || touched.some((item) => item === key)) return false
           const existing = (live.profiles || {})[key]
-          return !existing || (existing.stale && existing.origin !== 'manual')
+          return !existing || (existing.stale && existing.origin !== 'manual') || !profileSourcesTrusted(existing, live.items)
         })
         .sort((a, b) => b[1] - a[1])
         .map(([key]) => key)

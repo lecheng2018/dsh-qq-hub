@@ -9,13 +9,14 @@ import { fileURLToPath } from 'node:url'
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const MEM = readFileSync(join(ROOT, 'src/features/memory-archive.js'), 'utf8') + '\n' + readFileSync(join(ROOT, 'src/features/memory-crud.js'), 'utf8')
 const EXTRACTOR = readFileSync(join(ROOT, 'src/features/memory-extractor.js'), 'utf8')
+const QUALITY = readFileSync(join(ROOT, 'src/features/memory-quality.js'), 'utf8')
 const MOD = readFileSync(join(ROOT, 'src/modules/memory/index.js'), 'utf8')
 const CLIENT = readFileSync(join(ROOT, 'client/client.js'), 'utf8')
 
 test('#2 提取门槛：3 行不再触发，纯寒暄不进模型', () => {
   assert.match(EXTRACTOR, /isQzone \? 1 : 6/, '行数阈值 3 → 6')
-  assert.match(EXTRACTOR, /都是寒暄，没什么可记/, '纯寒暄快筛直接跳过')
-  assert.match(EXTRACTOR, /!substantive\.length/, '快筛条件')
+  assert.match(EXTRACTOR, /都是寒暄或短期流水/, '纯寒暄快筛直接跳过')
+  assert.match(QUALITY, /substantive\.length === 0/, '快筛条件')
 })
 
 test('#3 长对话全量分段提炼，不再把整日记为成功却只处理最后 640 行', () => {
