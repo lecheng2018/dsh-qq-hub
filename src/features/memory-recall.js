@@ -125,15 +125,15 @@ export function createMemoryRecall({ getConfig, hub, chatLog, log, session, inde
       }
       idx = buildIndex(merged)
     } else idx = buildIndex([])
-    const hits = scoped(search(idx, query, { about, limit: chat || Array.isArray(scopes) ? max * 3 : max })).slice(0, max)
-    if (context && hits.length < max) {
+    const candidateLimit = idx?.docs?.length || max
+    const hits = scoped(search(idx, query, { about, limit: candidateLimit }))
+    if (context) {
       const have = new Set(hits.map((h) => h.it.id))
-      for (const h of scoped(search(idx, context, { about, limit: max * 3, minScore: 0.5 }))) {
-        if (hits.length >= max) break
+      for (const h of scoped(search(idx, context, { about, limit: candidateLimit, minScore: 0 }))) {
         if (!have.has(h.it.id)) hits.push({ ...h, score: h.score * 0.6, why: [...(h.why || []), '（上一句）'] })
       }
     }
-    return dampGuesses(hits)
+    return dampGuesses(hits).slice(0, max)
   }
 
   function recall(query, { about, limit, where = '', context = '', chat = null, scopes = null } = {}) {
@@ -176,15 +176,10 @@ export function createMemoryRecall({ getConfig, hub, chatLog, log, session, inde
     }
     const rerankEnabled = reranker.current?.enabled()
     // guess 降权同口径进向量权重（dampGuesses 只管 BM25 通道，向量命中在这里独立降权，
-    // 两条通道都demote 后 fuseRrf 的排名自然把没核实的条目压后）。
+    // 两条通道都 demote 后再融合排序）。
     const guessFactorRaw = Number(getConfig().memory?.guessScoreFactor)
     const guessFactor = Number.isFinite(guessFactorRaw) ? Math.min(1, Math.max(0, guessFactorRaw)) : 1
     const rerankCap = rerankEnabled ? Math.max(max, Number(reranker.current.status()?.topN) || 20) : max
-    const poolLimit = Math.max(max * 2, rerankCap)
-    const bm25 = recallBm25(q, { about, limit: poolLimit, context, chat, scopes })
-      .filter((h) => !excluded || !excluded.has(String(h.it.id)))
-      .slice(0, poolLimit)
-
     // 所有可见作用域合并成一次向量检索（每个 scope 一次 embed 会成倍放大延迟）
     const targetScopes = vectorScopesFor(chat, scopes)
     const byScopeMap = new Map()
@@ -195,6 +190,17 @@ export function createMemoryRecall({ getConfig, hub, chatLog, log, session, inde
       byScopeMap.set(scope, new Map(idx.docs.map((d) => [String(d.it.id), d.it])))
       activeScopes.push(scope)
     }
+    const candidateIds = new Set()
+    if (chat) {
+      for (const doc of indexFor(chat)?.docs || []) candidateIds.add(String(doc.it.id))
+    } else if (Array.isArray(scopes)) {
+      for (const scope of scopes) for (const doc of indexFor(scope)?.docs || []) candidateIds.add(String(doc.it.id))
+    }
+    for (const ids of byScopeMap.values()) for (const id of ids.keys()) candidateIds.add(id)
+    const poolLimit = Math.max(max, rerankCap, candidateIds.size)
+    const candidateLimit = Math.max(poolLimit, candidateIds.size + (excluded?.size || 0))
+    const bm25 = recallBm25(q, { about, limit: candidateLimit, context, chat, scopes })
+      .filter((h) => !excluded || !excluded.has(String(h.it.id)))
     const vecSeen = new Set()
     const vecHits = []
     const now = Date.now()
@@ -227,7 +233,7 @@ export function createMemoryRecall({ getConfig, hub, chatLog, log, session, inde
       }
     }
     vecHits.sort((a, b) => b.score - a.score)
-    let hits = fuseRrf(bm25, vecHits.slice(0, poolLimit), { limit: rerankCap })
+    let hits = fuseRrf(bm25, vecHits, { limit: poolLimit })
     let rerankFilteredAll = false
     if (rerankEnabled) {
       // 注意：精排只按文本相关性重排、不改写 score（RRF 值保留），猜测评分若在
@@ -399,11 +405,12 @@ export function createMemoryRecall({ getConfig, hub, chatLog, log, session, inde
       return backdrop
     }
     if (!hits.length && allowFallback) {
-      const fallback = (chat ? indexFor(chat).docs : [])
+      const fallback = dampGuesses((chat ? indexFor(chat).docs : [])
         .filter((d) => !d.it.invalidAt && !shown.has(d.it.id) && personaVisible(d.it, chat))
-        .sort((a, b) => (Number(b.it.importance) || 0.5) - (Number(a.it.importance) || 0.5) || b.it.at - a.it.at)
+        .map((d) => ({ it: d.it, score: Number(d.it.importance) || 0.5, why: ['（泛问兜底·最近重要）'] }))
+        .sort((a, b) => b.score - a.score || (Number(b.it.at) || 0) - (Number(a.it.at) || 0)))
         .slice(0, 2)
-        .map((d) => ({ it: d.it, score: 0.3, why: ['（泛问兜底·最近重要）'] }))
+        .map((h) => ({ ...h, score: 0.3 }))
       hits.push(...fallback)
     }
     if (!hits.length) {
