@@ -545,6 +545,8 @@ function normalizeMemoryAndChatlog(c) {
   c.memory.recallCount = num(c.memory.recallCount, 6, 0, 20)
   c.memory.hintCount = Math.round(num(c.memory.hintCount, 8, 1, 20))
   c.memory.hintMaxChars = Math.round(num(c.memory.hintMaxChars, 600, 120, 2000))
+  // guess（没核实的自动提炼）注入降权系数：0=硬沉底、0.5=默认、1=关闭（2026-12-03 记忆投毒）
+  c.memory.guessScoreFactor = num(c.memory.guessScoreFactor, 0.5, 0, 1)
 
   if (!isObj(c.memory.embeddings)) c.memory.embeddings = {}
   const embCfg = c.memory.embeddings

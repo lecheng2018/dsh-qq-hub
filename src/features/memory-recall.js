@@ -80,6 +80,26 @@ export function createMemoryRecall({ getConfig, hub, chatLog, log, session, inde
 
   // ---------- BM25 主通道 ----------
 
+  /**
+   * guess 注入降权（2026-12-03 记忆投毒，配合 #304/#305 的第三道闸）。
+   * 自动提炼的条目全是 status=guess（没核实），旧版注入层对它完全无感：
+   * 一条编出来的「GPT-6.1」与主人亲口记的事实按同等分数抢坑位，抢到了就以
+   * 确定口吻进上下文。这里把 guess 的分数乘 factor（默认 0.5）再重排——
+   * 同等相关时已核实条目排前，guess 只在没有像样候选时垫底占位（#304 的
+   * 「我猜的，没核实」标记仍会带上，比完全失忆好）。factor=1 关闭。
+   * 注意：全 guess 的库（默认自动管线）相对顺序不变，只影响混合池。
+   */
+  function dampGuesses (hits) {
+    const f = Number(getConfig().memory?.guessScoreFactor)
+    if (!Number.isFinite(f) || f >= 1) return hits
+    let touched = false
+    for (const h of hits) {
+      if (h && h.it && h.it.status === 'guess') { h.score = h.score * f; touched = true }
+    }
+    if (touched) hits.sort((a, b) => (b && b.score || 0) - (a && a.score || 0))
+    return hits
+  }
+
   function recallBm25(query, { about, limit, context = '', chat = null, scopes = null } = {}) {
     const max = limit ?? getConfig().memory.recallCount
     const inScopes = (scope) => Array.isArray(scopes) && scopes.includes(String(scope))
@@ -105,15 +125,15 @@ export function createMemoryRecall({ getConfig, hub, chatLog, log, session, inde
       }
       idx = buildIndex(merged)
     } else idx = buildIndex([])
-    const hits = scoped(search(idx, query, { about, limit: chat || Array.isArray(scopes) ? max * 3 : max })).slice(0, max)
-    if (context && hits.length < max) {
+    const candidateLimit = idx?.docs?.length || max
+    const hits = scoped(search(idx, query, { about, limit: candidateLimit }))
+    if (context) {
       const have = new Set(hits.map((h) => h.it.id))
-      for (const h of scoped(search(idx, context, { about, limit: max * 3, minScore: 0.5 }))) {
-        if (hits.length >= max) break
+      for (const h of scoped(search(idx, context, { about, limit: candidateLimit, minScore: 0 }))) {
         if (!have.has(h.it.id)) hits.push({ ...h, score: h.score * 0.6, why: [...(h.why || []), '（上一句）'] })
       }
     }
-    return hits
+    return dampGuesses(hits).slice(0, max)
   }
 
   function recall(query, { about, limit, where = '', context = '', chat = null, scopes = null } = {}) {
@@ -155,12 +175,11 @@ export function createMemoryRecall({ getConfig, hub, chatLog, log, session, inde
       return hits
     }
     const rerankEnabled = reranker.current?.enabled()
+    // guess 降权同口径进向量权重（dampGuesses 只管 BM25 通道，向量命中在这里独立降权，
+    // 两条通道都 demote 后再融合排序）。
+    const guessFactorRaw = Number(getConfig().memory?.guessScoreFactor)
+    const guessFactor = Number.isFinite(guessFactorRaw) ? Math.min(1, Math.max(0, guessFactorRaw)) : 1
     const rerankCap = rerankEnabled ? Math.max(max, Number(reranker.current.status()?.topN) || 20) : max
-    const poolLimit = Math.max(max * 2, rerankCap)
-    const bm25 = recallBm25(q, { about, limit: poolLimit, context, chat, scopes })
-      .filter((h) => !excluded || !excluded.has(String(h.it.id)))
-      .slice(0, poolLimit)
-
     // 所有可见作用域合并成一次向量检索（每个 scope 一次 embed 会成倍放大延迟）
     const targetScopes = vectorScopesFor(chat, scopes)
     const byScopeMap = new Map()
@@ -171,6 +190,17 @@ export function createMemoryRecall({ getConfig, hub, chatLog, log, session, inde
       byScopeMap.set(scope, new Map(idx.docs.map((d) => [String(d.it.id), d.it])))
       activeScopes.push(scope)
     }
+    const candidateIds = new Set()
+    if (chat) {
+      for (const doc of indexFor(chat)?.docs || []) candidateIds.add(String(doc.it.id))
+    } else if (Array.isArray(scopes)) {
+      for (const scope of scopes) for (const doc of indexFor(scope)?.docs || []) candidateIds.add(String(doc.it.id))
+    }
+    for (const ids of byScopeMap.values()) for (const id of ids.keys()) candidateIds.add(id)
+    const poolLimit = Math.max(max, rerankCap, candidateIds.size)
+    const candidateLimit = Math.max(poolLimit, candidateIds.size + (excluded?.size || 0))
+    const bm25 = recallBm25(q, { about, limit: candidateLimit, context, chat, scopes })
+      .filter((h) => !excluded || !excluded.has(String(h.it.id)))
     const vecSeen = new Set()
     const vecHits = []
     const now = Date.now()
@@ -198,14 +228,18 @@ export function createMemoryRecall({ getConfig, hub, chatLog, log, session, inde
         if (!it || it.invalidAt) continue
         if (chat ? (!scopeVisible(it.scope, chat) || !personaVisible(it, chat)) : !personaVisible(it, it.scope)) continue
         vecSeen.add(id)
-        const w = (0.6 + 0.8 * (Number(it.importance) || 0.5)) * (0.55 + 0.45 * retention(it, now))
+        const w = (0.6 + 0.8 * (Number(it.importance) || 0.5)) * (0.55 + 0.45 * retention(it, now)) * (it.status === 'guess' ? guessFactor : 1)
         vecHits.push({ it, score: c.cos * w, why: ['（语义召回）'] })
       }
     }
     vecHits.sort((a, b) => b.score - a.score)
-    let hits = fuseRrf(bm25, vecHits.slice(0, poolLimit), { limit: rerankCap })
+    let hits = fuseRrf(bm25, vecHits, { limit: poolLimit })
     let rerankFilteredAll = false
     if (rerankEnabled) {
+      // 注意：精排只按文本相关性重排、不改写 score（RRF 值保留），猜测评分若在
+      // 精排池里被模型判为高相关会重新浮上来——降权此时只作用于候选池构成
+      // （两条通道的输入都已压过 guess）。启用精排的部署如需硬压 guess，
+      // 调 memory.guessScoreFactor（甚至 0）把它挤出候选池。
       const preCount = hits.length
       const argMinScore = parseMinScore(rerankMinScore)
       const cfgMinScore = reranker.current.status()?.minScore
@@ -371,11 +405,12 @@ export function createMemoryRecall({ getConfig, hub, chatLog, log, session, inde
       return backdrop
     }
     if (!hits.length && allowFallback) {
-      const fallback = (chat ? indexFor(chat).docs : [])
+      const fallback = dampGuesses((chat ? indexFor(chat).docs : [])
         .filter((d) => !d.it.invalidAt && !shown.has(d.it.id) && personaVisible(d.it, chat))
-        .sort((a, b) => (Number(b.it.importance) || 0.5) - (Number(a.it.importance) || 0.5) || b.it.at - a.it.at)
+        .map((d) => ({ it: d.it, score: Number(d.it.importance) || 0.5, why: ['（泛问兜底·最近重要）'] }))
+        .sort((a, b) => b.score - a.score || (Number(b.it.at) || 0) - (Number(a.it.at) || 0)))
         .slice(0, 2)
-        .map((d) => ({ it: d.it, score: 0.3, why: ['（泛问兜底·最近重要）'] }))
+        .map((h) => ({ ...h, score: 0.3 }))
       hits.push(...fallback)
     }
     if (!hits.length) {
