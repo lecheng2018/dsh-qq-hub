@@ -33,7 +33,7 @@ jobs:
       sha256: ${{ steps.pack.outputs.sha256 }}
     steps:
       - name: Checkout Code
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # 构建阶段不推任何东西：别把 token 留在 .git/config 给 npm 生命周期脚本用
           persist-credentials: false
