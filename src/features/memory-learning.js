@@ -4,6 +4,7 @@ import { readChatLogSource } from '../chat/chat-log.js'
 import { consolidate as dreamConsolidateFacts } from './memory-dream.js'
 import { createMemoryExtractor } from './memory-extractor.js'
 import { similarity, whenText } from './memory-core.js'
+import { findSelfEchoFacts } from '../modules/web-lookup/fact-guard.js'
 import { createMemoryReflection } from './memory-reflection.js'
 import { createMemoryStyle } from './memory-style.js'
 import { characterName, resolveCharacterIdentity } from '../persona/identity-context.js'
@@ -177,9 +178,18 @@ export function createMemoryLearning({
     return reflectImpl ? reflectImpl(chat, transcript, genSignal) : defaultReflection.reflect(chat, transcript, genSignal)
   }
 
-  function commitExtracted(x, { chatId, cfg, known, about, batch = null }) {
+  function commitExtracted(x, { chatId, cfg, known, about, batch = null, selfText = '', otherText = '' }) {
     const op = String(x.op || 'add')
     const target = known.get(String(x.id || '').replace(/^#/, ''))
+    // 写入侧自我复述闸（2026-12-03 记忆投毒复盘）：候选条目里的型号/日期若在这段流水里
+    // **只有她自己的「我：」行**提过、没有任何别人/外部输入佐证，拒落——那可能是她编的，
+    // 落库后会被注入回她的上下文、复读、再被「确认」，形成自证据循环（真机：6.1 Sol 那条）。
+    // 与 findUnsourcedFacts 共用提取口径；缺 self/other 文本时不生效（宁可漏拦不误删）。
+    const echoes = findSelfEchoFacts(String(x.text || ''), selfText, otherText)
+    if (echoes.length) {
+      log?.debug?.(`自我复述，不记为聊天事实：${echoes.join('、')}｜${String(x.text || '').slice(0, 80)}`)
+      return false
+    }
     if (op === 'update' && target && target.source !== 'panel') {
       // 审计 M-1（2026-12-02）：跨作用域禁改——群聊提炼拿得到主人的私聊相关条目，
       // 不拦的话「群友起哄」能直接改写主人私聊记忆（outdated 分支由 supersede

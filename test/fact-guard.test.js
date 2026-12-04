@@ -42,6 +42,13 @@ test('findUnsourcedFacts：拿训练记忆冒充搜到的必拦', () => {
   assert.ok(findUnsourcedFacts('2025年12月11号', JUNK).some((s) => s.includes('12月11日')), '幻觉日期无出处')
 })
 
+test('findUnsourcedFacts：日期有出处时要求年份也一致', () => {
+  assert.ok(findUnsourcedFacts('2025年12月2日发布', '2026年12月2日发布').some((s) => s.includes('12月2日')))
+  assert.ok(findUnsourcedFacts('2025-12-02 发布', '2026-12-02 发布').some((s) => s.includes('12月2日')))
+  assert.deepEqual(findUnsourcedFacts('2026年12月2日发布', '2026-12-02 发布'), [])
+  assert.deepEqual(findUnsourcedFacts('12月2日发布', '2026年12月2日发布'), [], '一侧缺年份时按月日兼容')
+})
+
 test('findUnsourcedFacts：复述用户输入里的型号不算编造', () => {
   assert.deepEqual(findUnsourcedFacts('GPT-6.2 的细节我没查到', `${JUNK}\nGPT-6.2怎么样`), [])
 })

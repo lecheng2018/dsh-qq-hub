@@ -79,6 +79,24 @@ export function formatRelatedItems (related) {
 const SPEAKER_WITH_QQ_RE = /(^|\n)([^()\n:：]{1,40})\((\d{5,})\)：/g
 const SPEAKER_PLAIN_RE = /(^|\n)([^\s()\n:：]{1,30})：/g
 
+/**
+ * 把流水拆成「她自己的话」与「别人的话」两块，供写入侧自我复述闸（findSelfEchoFacts）用。
+ * 行首 `我：` 是她的行（formatLine 对 who==='bot' 的固定前缀）；带说话人前缀的行归别人；
+ * 没有前缀的续行沿用上一条的归属（开头即续行归别人）——归错方向一律取「放松闸门」一侧，
+ * 宁可漏拦不可误删：这是防投毒，不是审判。
+ */
+export function splitSelfOtherText (transcript) {
+  const selfLines = []
+  const otherLines = []
+  let sink = otherLines
+  for (const line of String(transcript || '').split('\n')) {
+    if (/^我[：:]/.test(line)) { sink = selfLines; selfLines.push(line); continue }
+    if (/^[^\s][^：:\n]{0,44}[：:]/.test(line)) { sink = otherLines; otherLines.push(line); continue }
+    sink.push(line)
+  }
+  return { selfText: selfLines.join('\n'), otherText: otherLines.join('\n') }
+}
+
 /** 收集「这段流水里确实出现过的人」，用于判断提炼出的 about 指的是人还是产品/公司。 */
 export function collectSpeakers (transcript) {
   const names = new Set()
@@ -151,6 +169,8 @@ export function createMemoryExtractor({ dsh, getConfig, relatedTo, commit, isAct
     const known = new Map(related.map((item) => [item.id, item]))
     // 流水里出现过的人名/QQ：给 resolveEntryAbout 判「about 指的是人还是产品」用。
     const speakers = collectSpeakers(transcript)
+    // 她自己的行 vs 别人的行：给写入侧自我复述闸用（findSelfEchoFacts，2026-12-03 记忆投毒）。
+    const { selfText, otherText } = splitSelfOtherText(transcript)
     let entries = null
     let parseError = null
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -166,6 +186,7 @@ export function createMemoryExtractor({ dsh, getConfig, relatedTo, commit, isAct
 3. 从看过的内容里学到的可复用知识：结论 + 适用条件 + 出处（哪个视频、哪篇文章、谁转述的）。这类要记，但要记成能直接用的结论，不是「看过某视频」。
 
 不记：寒暄、日常琐事、一次性问答、没人再提的闲聊；不记她自己的人设和喜好（她本来就知道）；不记「今天看了什么」这种浏览流水，只记从里面学到的东西。
+「我：」开头是她自己说的话，只用来理解上下文。型号、版本号、日期这类硬事实，如果整段流水里只有「我：」行提过、没有任何别人说过或问到的佐证，一律不许输出成条目——那可能是她当时编的（她编过一次就会被记成「事实」，以后越说越像真的）。别人说过、她只是复述的，正常记。
 
 怎么写：
 - 一条 30 到 60 字，写成一句自然的话，带一个具体细节（数字、店名、原话片段、命令、路径）。
@@ -224,7 +245,7 @@ export function createMemoryExtractor({ dsh, getConfig, relatedTo, commit, isAct
           ownerName: cfg.ownerName || '主人', ownerQQ: String(cfg.ownerQQ ?? ''), botQQ: cfg.botQQ, speakers,
         })
         const before = batch ? batch.length : 0
-        const committed = await commit(item, { chatId, cfg, known, about, batch })
+        const committed = await commit(item, { chatId, cfg, known, about, batch, selfText, otherText })
         const queued = batch && batch.length > before
         // 入队项要等 addMany 真正落盘后再计入 added，避免 addMany 抛错时误把未落盘条数算成 factsCommitted。
         if (!queued && committed) added++
