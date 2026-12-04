@@ -49,7 +49,10 @@ test('reload: 取消在途模型，模型忽略取消后的迟到结果也不能
     yield { type: 'text-delta', text: '[{"op":"add","text":"迟到的新事实","scope":"global"}]' }
   } } }
   const day = new Date(Date.now() - 86400000).toLocaleDateString('sv-SE')
-  const lines = Array.from({ length: 6 }, () => ({ chatId: 'private:2', who: '小张', text: '我最近在学习整理档案，内容需要持久保存' }))
+  // 这 6 条必须通过自动提炼的低信号门禁，模型才会被真正调用、ready 才会 resolve。
+  // 不能用「最近在学…」这类 #311 新增的短期状态，否则 extractLines 会提前 skip，
+  // 测试会卡在 await ready，Node 22 的未决 promise 检查就会报红。
+  const lines = Array.from({ length: 6 }, () => ({ chatId: 'private:2', who: '小张', text: '我平时喜欢整理档案，内容需要长期保存' }))
   const { store } = fixture(t, dsh, { chatLogDays: () => [day], chatLogOf: () => lines })
   const task = store.consolidate()
   await ready
