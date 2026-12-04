@@ -23,7 +23,7 @@ test('当前核心把私聊和群聊内容统一交给共享视觉服务', () =>
   // 语义不变：核心不自己实现登记/降级，只决定「这一轮带几张图进去」。
   assert.match(core, /const admitContent = async \(content, context = \{\}\) =>/)
   assert.equal((core.match(/inboundVision\.admit\(/g) || []).length, 1, '核心只允许一处调用共享视觉服务')
-  assert.match(core, /inboundVision\.admit\(trimmed, context\)/)
+  assert.match(core, /inboundVision\.admit\(trimmed,\s*\{/)
   assert.match(core, /trimToImageBudget\(/)
   assert.match(core, /const admitted = await admitContent\(content,/)
   assert.match(core, /const admittedSteer = await admitContent\(steerContent,/)

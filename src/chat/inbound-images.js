@@ -48,28 +48,52 @@ export function createInboundImages({ onebot, dsh, log } = {}) {
     try { return dsh?.get?.('attachments') ?? null } catch { return null }
   }
 
-  async function admit(content) {
+  async function admit(content, { onImageAdmission } = {}) {
     if (!content.some((block) => block.type === 'image')) return content
     const hydrated = []
+    const sources = []
     for (const block of content) {
-      if (block.type !== 'image' || block.data) {
+      if (block.type !== 'image') {
         hydrated.push(block)
         continue
       }
       try {
-        const image = await admitBytes(String(block.url || ''))
-        hydrated.push({ type: 'image', ...image, name: 'qq-image' })
+        const image = block.data
+          ? { data: String(block.data), mediaType: String(block.mediaType || 'image/png') }
+          : await admitBytes(String(block.url || ''))
+        const hydratedBlock = { type: 'image', ...image, name: 'qq-image' }
+        hydrated.push(hydratedBlock)
+        sources.push({ source: block, hydrated: hydratedBlock })
       } catch (error) {
         log?.debug?.(`图片下载失败，本轮按看不了图处理：${error?.message || error}`)
         hydrated.push({ type: 'text', text: '（对方发来一张图片，但本机没能把它下载下来，这轮看不到）' })
+        try { onImageAdmission?.({ source: block, consumed: false, imageBlock: null }) } catch {}
       }
     }
-    if (!hydrated.some((block) => block.type === 'image')) return hydrated
+    if (!sources.length) return hydrated
     const service = attachments()
     if (service && typeof service.admitPromptContent === 'function') {
-      try { return await service.admitPromptContent(hydrated) } catch (error) {
+      try {
+        const admitted = await service.admitPromptContent(hydrated)
+        const imageBlocks = admitted.filter((block) => block?.type === 'image')
+        if (imageBlocks.length === sources.length) {
+          for (let i = 0; i < sources.length; i++) {
+            try { onImageAdmission?.({ source: sources[i].source, consumed: true, imageBlock: imageBlocks[i] }) } catch {}
+          }
+        } else {
+          for (const item of sources) {
+            const matched = admitted.find((block) => block === item.hydrated)
+            const uncertain = imageBlocks.length > 0 && !matched
+            try { onImageAdmission?.({ source: item.source, consumed: Boolean(matched), imageBlock: matched || null, uncertain }) } catch {}
+          }
+        }
+        return admitted
+      } catch (error) {
         log?.debug?.(`图片没登记成附件，本轮按看不了图处理：${error?.message || error}`)
       }
+    }
+    for (const item of sources) {
+      try { onImageAdmission?.({ source: item.source, consumed: false, imageBlock: null }) } catch {}
     }
     const text = hydrated.filter((block) => block.type !== 'image').map((block) => block.text ?? '').join('\n').trim()
     const note = '（对方发来一张图片，但本机没能把它登记成附件，本轮按看不到图处理）'

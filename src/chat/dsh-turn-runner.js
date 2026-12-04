@@ -75,6 +75,8 @@ function strategyFor(collect) {
     mode,
     ...MODE_TEXT[mode],
     onToolCall: collect?.onToolCall,
+    onUserMessage: collect?.onUserMessage,
+    onFollowupAccepted: collect?.onFollowupAccepted,
     holdSettle: collect?.holdSettle,
     onFinish: collect?.onFinish,
   }
@@ -229,6 +231,8 @@ export function createTurnRunner({
       abortPromise.catch(() => {})
     }
 
+    // followup 接受后要判断本轮是否已经见过 QQ 侧输入（避免把宿主确认当成用户中途插话）。
+    let qqHubInputSeen = false
     const replyPromise = new Promise((resolve, reject) => {
       let done = false
       // T3.2：向调用方暴露「本轮还能不能 steer」。turn/end 收尾（finish）或 cleanup 后为 false：
@@ -318,8 +322,12 @@ export function createTurnRunner({
         }
         if (ev?.type === 'user/message') {
           if (strategy.mode !== 'chat') return
-          // runtime-context 是宿主上下文投影，不算用户中途 steer 进来的新消息
           const source = ev?.data?.source?.kind
+          if (source === 'qq-hub' && !qqHubInputSeen && lastTurn === null) {
+            qqHubInputSeen = true
+            try { strategy.onUserMessage?.(ev) } catch {}
+          }
+          // runtime-context 是宿主上下文投影，不算用户中途 steer 进来的新消息
           if (source !== 'runtime-context' && lastTurn !== null && lastText && !lastStepHasToolCall) {
             const segment = resolveSegmentText()
             if (segment.trim() && !isSilenceMarker(segment)) committedReplies.push(segment)
@@ -405,6 +413,9 @@ export function createTurnRunner({
       followupError = error
     }
     followupFinished = true
+    if (!followupError && !qqHubInputSeen) {
+      try { strategy.onFollowupAccepted?.() } catch {}
+    }
     if (followupError) {
       cleanup() // 失败路径同样摘监听（报告 §4.5「finally 清理监听」）
       // 取消原样抛（name 必须保持 AbortError）；超时补上本侧文案；followup 自身拒绝则按 A 侧口径包装。

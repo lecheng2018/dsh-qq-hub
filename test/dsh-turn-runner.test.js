@@ -102,6 +102,54 @@ test('chat：同回合两条 user/message 隔开的分段用 ||| 拼起来（ste
   assert.equal(value.completion.kind, 'completed')
 })
 
+test('chat：DSH 确认收到 QQ 输入时通知调用方结算输入状态', async () => {
+  let accepted = 0
+  let submitted = 0
+  const { runner } = scriptedDsh({
+    followup: playScript([
+      { type: 'user/message', data: { role: 'user', source: { kind: 'qq-hub' }, content: MESSAGE.content } },
+      { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+    ]),
+  })
+  const { error } = await settle(runner.runTurn({
+    sessionId: SESSION,
+    message: MESSAGE,
+    collect: { mode: 'chat', onUserMessage: () => { submitted++ }, onFollowupAccepted: () => { accepted++ } },
+  }))
+  assert.equal(error, undefined)
+  assert.equal(submitted, 1, 'user/message 明确确认输入已进入 DSH')
+  assert.equal(accepted, 0, '已收到输入事件时不重复触发 accepted 兜底')
+})
+
+test('chat：followup 在接纳输入前拒绝时不触发 accepted callback', async () => {
+  let accepted = 0
+  const rejected = Object.assign(new Error('not accepted'), { kind: 'blocked' })
+  const { runner } = scriptedDsh({ followup: () => Promise.reject(rejected) })
+  const { error } = await settle(runner.runTurn({
+    sessionId: SESSION,
+    message: MESSAGE,
+    collect: { mode: 'chat', onFollowupAccepted: () => { accepted++ } },
+  }))
+  assert.equal(error?.kind, 'followup')
+  assert.equal(accepted, 0)
+})
+
+test('chat：同回合后续 steer 的 user/message 不重复提交主输入', async () => {
+  let submitted = 0
+  const { runner } = scriptedDsh({
+    followup: playScript([
+      { type: 'user/message', data: { role: 'user', source: { kind: 'qq-hub' }, content: MESSAGE.content } },
+      { type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: '第一步' }] } } },
+      { type: 'user/message', data: { role: 'user', source: { kind: 'qq-hub' }, content: [{ type: 'text', text: '追问' }] } },
+      { type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: '第二步' }] } } },
+      { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+    ]),
+  })
+  const { value } = await settle(runner.runTurn({ sessionId: SESSION, message: MESSAGE, collect: { mode: 'chat', onUserMessage: () => { submitted++ } } }))
+  assert.equal(value.text, '第一步|||第二步')
+  assert.equal(submitted, 1)
+})
+
 test('chat：runtime-context 的 user/message 不算 steer，不重复拼接前一步', async () => {
   const { runner } = scriptedDsh({
     followup: playScript([

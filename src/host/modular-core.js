@@ -577,7 +577,7 @@ export function createModularCore({
     replyIdOf, quotedInfo, quoteNote,
   })
   const {
-    mountTools, hydrateInboundFiles, trimToImageBudget, resetImageBudget,
+    mountTools, hydrateInboundFiles, trimToImageBudget, settleImageAdmission, settleImageReservation, resetImageBudget,
     mountedTools, slowNoticeSent,
   } = toolsMount
 
@@ -586,7 +586,13 @@ export function createModularCore({
   const { hydrateMembers } = createInboundHydration({ onebot, log, audio, toolsMount })
 
   const admitContent = async (content, context = {}) => {
-    const { content: trimmed } = trimToImageBudget(content, context.sessionId && String(context.sessionId), context.cfg || getConfig())
+    const { content: trimmed, reservation } = trimToImageBudget(content, context.sessionId && String(context.sessionId), context.cfg || getConfig())
+    if (reservation) {
+      context.imageReservations?.push(reservation)
+      context.pendingImageReservations?.add(reservation)
+    }
+    const admittedSources = new Set()
+    const uncertainSources = new Set()
     // T3.10：视觉判定要看「这一轮真正跑的会话模型」，不是配置里的默认模型 —— 与 4.5 步
     // （applySessionModel）用同一个 resolveTarget 口径，否则两者会对不上：
     // 切了会话模型却还按默认模型判图，该转述的没转述、不该发图的发了图。
@@ -595,7 +601,22 @@ export function createModularCore({
       try { target = await resolveTarget(context.chat) } catch (error) { debug(`视觉判定取会话模型失败（用默认）：${error?.message || error}`) }
     }
     if (target) context.target = target
-    return inboundVision.admit(trimmed, context)
+    let admitted
+    try {
+      admitted = await inboundVision.admit(trimmed, {
+        ...context,
+        onImageAdmission: (event) => {
+          if (event?.imageBlock && event.source) admittedSources.add(event.source)
+          if (event?.uncertain && event.source) uncertainSources.add(event.source)
+          try { context.onImageAdmission?.(event) } catch {}
+        },
+      })
+    } catch (error) {
+      if (reservation) settleImageReservation(reservation, false)
+      throw error
+    }
+    if (reservation) settleImageAdmission(reservation, admittedSources, { uncertainSources })
+    return admitted
   }
 
   // 会话生命周期（清理 / 重置 / 人设变更重置 / 全量重置 / 孤儿巡检 / 清单 / 反查 / 会话取用）
@@ -810,7 +831,7 @@ export function createModularCore({
   }
   // ---------- Turn Controller（执行 = 会话轮次 + 装配 + 投递） ----------
   // 群聊上下文拼接归子模块（core/prompt-context.js 的 groupPromptContent）：它读的群缓冲 /
-  // 群名缓存都是活引用，execute 主链拿到的 blocks / refs / fedItems 与拆分前是同一份对象。
+  // 群名缓存都是活引用，execute 主链拿到的 blocks / refs / fedItems / mediaItems 与拆分前是同一份对象。
   const promptContext = createPromptContext({ getConfig, groups, groupNames })
   const { groupPromptContent } = promptContext
 
@@ -832,6 +853,8 @@ export function createModularCore({
       // T2.5：execute 作用域的终态账。默认值只在「execute 没跑完就异常退出」时兜底；
       // 每个正常/提前返回都会先写明确终态，catch 映射不覆盖已明确写出的值。
       let terminalResult = { state: 'skipped', reason: 'execute-not-completed' }
+      const mainImageReservations = []
+      const pendingImageReservations = new Set()
       // 回合模式提升到顶层：group/result 的 topicMode 与 deliver 同口径（REACT 短路路径
       // 不经过 groupPromptContent，此时以 offeredMode 为准）。
       let turnMode = null
@@ -889,8 +912,21 @@ export function createModularCore({
       let groupTriggerReply = null
       let groupFreshLast = null
       let groupFreshLastAt = 0
-      // 本轮选中、待模型消费后才标 fed 的群缓冲条目（缺陷：群缓冲静默丢消息）。
+      // 本轮选中、DSH 接受输入后才标 fed 的群缓冲条目（缺陷：群缓冲静默丢消息）。
       let groupFedItems = null
+      let groupMediaItems = []
+      let groupMediaUrls = new Set()
+      let groupInputCommitted = false
+      const commitGroupInput = () => {
+        if (groupInputCommitted) return
+        groupInputCommitted = true
+        if (groupFedItems) for (const item of groupFedItems) item.fed = true
+        for (const claim of groupMediaItems) {
+          const remaining = (claim.item.media || []).filter((block) => !groupMediaUrls.has(String(block?.url || '')))
+          if (remaining.length) claim.item.media = remaining
+          else delete claim.item.media
+        }
+      }
       let content
       // 真机审计 1.4：先把语音段转成文字，再拼内容（群/私聊两条路都受益）
       // 四步水合（转发→语音→文件→引用）归 chat/inbound-hydration.js；群缓冲的「正文回填」
@@ -923,6 +959,7 @@ export function createModularCore({
         groupFreshLast = gp.freshLast
         groupFreshLastAt = gp.freshLastAt
         groupFedItems = gp.fedItems
+        groupMediaItems = gp.mediaItems || []
         if (gp.query) promptQuery = gp.query
         try { participants.note(String(sessionId), gp.speakers, { chatId: turn.chatKey, queryText: gp.query }) } catch {}
       } else {
@@ -952,7 +989,7 @@ export function createModularCore({
       const prevPromptText = lastInboundText.get(turn.chatKey) || ''
       if (typeof moduleHooks?.prompt === 'function') {
         const next = await moduleHooks.prompt(content, {
-          chat, sessionId, senderId: chat.userId, prevText: prevPromptText, queryText: promptQuery,
+          chat, sessionId, senderId: chat.userId, prevText: prevPromptText, queryText: promptQuery, turnId: turn.turnId,
         })
         if (next == null) {
           terminalResult = { state: 'skipped', reason: 'prompt-blocked' }
@@ -992,21 +1029,35 @@ export function createModularCore({
           const prevSteerText = lastInboundText.get(turn.chatKey) || ''
           try { participants.note(String(sessionId), [String(inbound.sender?.userId || '')].filter(Boolean), { chatId: turn.chatKey, queryText: steerQuery }) } catch {}
           if (typeof moduleHooks?.prompt === 'function') {
-            const next = await moduleHooks.prompt(steerContent, { chat, sessionId, senderId: chat.userId, prevText: prevSteerText, queryText: steerQuery, steer: true })
+            const next = await moduleHooks.prompt(steerContent, { chat, sessionId, senderId: chat.userId, prevText: prevSteerText, queryText: steerQuery, steer: true, turnId: turn.turnId })
             if (next == null) return
             steerContent = next
           }
           rememberInboundText(turn.chatKey, steerQuery)
+          const steerReservations = []
+          const steerMessageId = randomUUID()
           const admittedSteer = await admitContent(steerContent, {
             nickname: inbound.sender?.nickname || inbound.sender?.userId,
-            hint: textOfSegments(inbound.segments), cfg: getConfig(), sessionId, chat,
+            hint: textOfSegments(inbound.segments), cfg: getConfig(), sessionId, chat, imageReservations: steerReservations,
           })
-          // 水合/看图/预处理全部结束后再复查一次：旧回合若已结束，抛错让
-          // inbound-router 的 .catch(() => controller.offer(inbound)) 把它当新回合重跑。
-          if (turnState.isTurnEnded() || (agent.status && agent.status !== 'running')) {
-            throw new Error('turn-ended-before-steer')
+          try {
+            // 水合/看图/预处理全部结束后再复查一次：旧回合若已结束，抛错让
+            // inbound-router 的 .catch(() => controller.offer(inbound)) 把它当新回合重跑。
+            if (turnState.isTurnEnded() || (agent.status && agent.status !== 'running')) {
+              throw new Error('turn-ended-before-steer')
+            }
+            await agent.steer({ id: steerMessageId, role: 'user', content: admittedSteer, source: { kind: 'qq-hub' } })
+            for (const reservation of steerReservations) {
+              settleImageReservation(reservation, true)
+              pendingImageReservations.delete(reservation)
+            }
+          } catch (error) {
+            for (const reservation of steerReservations) {
+              settleImageReservation(reservation, false)
+              pendingImageReservations.delete(reservation)
+            }
+            throw error
           }
-          await agent.steer({ id: randomUUID(), role: 'user', content: admittedSteer, source: { kind: 'qq-hub' } })
         } finally {
           activeSteers--
           // 收尾函数内部自己判「有没有 turn/end、followup 是否兑现、还有没有活跃 steer」，
@@ -1082,11 +1133,20 @@ export function createModularCore({
       // 过去是 `reportTurns: Map<chatId, true>`：tool/call 时 set，turn/end 时 delete，
       // 而投递发生 turn/end 之后 —— 于是兜底规则一次都没生效过。改成随这轮对象活到底，
       // 顺带消掉「上一轮的快照污染下一轮」这个跨回合泄漏。
+      const commitMainInput = () => {
+        for (const reservation of mainImageReservations) {
+          settleImageReservation(reservation, true)
+          pendingImageReservations.delete(reservation)
+        }
+        commitGroupInput()
+      }
       const turnReportHit = { hit: false }
       const collect = {
         mode: 'chat',
         // 内容型工具在 tool/call 时打在本轮对象上（CONTENT_TOOL_RE 只在装配根保留一份）
         onToolCall: (ev) => { if (CONTENT_TOOL_RE.test(String(ev?.data?.name || ''))) turnReportHit.hit = true },
+        onUserMessage: commitMainInput,
+        onFollowupAccepted: commitMainInput,
         // 还有 steer 在跑就先不收尾（拆分前 finishReply 的 `!activeSteers` 闸）
         holdSettle: () => activeSteers > 0,
         // 把收尾函数交给调用方：steer 的 finally 要能驱动它（拆分前是同一个闭包变量）
@@ -1096,7 +1156,10 @@ export function createModularCore({
       //     只传 {content} 会在 turn/start 后 8ms 以 error 结束）。对齐 legacy hub.js:1902。
       const admitted = await admitContent(content, {
         nickname: chat.nickname || chat.userId,
-        hint: textOfSegments(io.members.flatMap((member) => member.segments || [])), cfg: getConfig(), sessionId, chat,
+        hint: textOfSegments(io.members.flatMap((member) => member.segments || [])), cfg: getConfig(), sessionId, chat, imageReservations: mainImageReservations, pendingImageReservations,
+        onImageAdmission: ({ source, consumed, described }) => {
+          if ((consumed || described) && source?.url) groupMediaUrls.add(String(source.url))
+        },
       })
       const message = { id: randomUUID(), role: 'user', content: admitted, source: { kind: 'qq-hub' } }
       // 「正在输入」对齐 legacy（hub.js:1903 起 / turn/end 停）：私聊、enabled/dryRun 门在 startTyping 内部；
@@ -1140,12 +1203,7 @@ export function createModularCore({
         throw error
       }
 
-      // 模型已确实消费这段群输入（拿到回复）→ 此刻才把选中的 fresh 标 fed。
-      // 之前任何失败路径（followup 抛错、回合超时、turn/end 异常）都已 throw，不会走到这里，
-      // 那些消息保持 unfed，下一轮重新作为 fresh 喂入，不静默丢（缺陷：群缓冲静默丢消息）。
-      // 只标选中的 fresh（≤20），突发超量时未选中的新消息仍 unfed，留给下一轮。
-      if (groupFedItems) for (const x of groupFedItems) x.fed = true
-
+      // DSH 已确认消费群输入；commitGroupInput 在 user/message 事件执行，此处不重复改写缓冲状态。
       // 6. 出站后处理（真机报告 6：不处理后处理链时 `|||` 字面外发）：
       //    stripReasoning、按 ||| 分气泡（maxBubbles 上限由 replyRules 收敛）、[沉默] 不说话——与 legacy 同一函数。
       //
@@ -1308,6 +1366,8 @@ export function createModularCore({
         }
         throw error
       } finally {
+        for (const reservation of pendingImageReservations) settleImageReservation(reservation, false)
+        pendingImageReservations.clear()
         // T2.5：group/result 只对**进入 execute** 的群 turn 发出，最多一次（merging/pending 未执行
         // 即取消根本不会进 execute；事件不落盘，重启无从重放）。reason 用稳定短代码。
         if (String(turn.chatKey || '').startsWith('group:')) {
