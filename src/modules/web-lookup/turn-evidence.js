@@ -38,7 +38,7 @@ export function createLookupTurns() {
       if (record.ended) return
       if (data.turn != null && record.dshTurn != null && record.dshTurn !== data.turn) {
         if (typeof data.turn === 'number' && typeof record.dshTurn === 'number' && data.turn < record.dshTurn) return
-        if (record.lastText) record.committedTexts.push(record.lastText)
+        if (record.lastText && !record.lastStepHasToolCall) record.committedTexts.push(record.lastText)
         record.lastText = ''
         record.lastStepHasToolCall = false
       }
