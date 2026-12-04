@@ -1,7 +1,7 @@
 const UNCERTAIN = /听说|据说|传闻|可能|也许|大概|好像|似乎|猜测|不确定|未必|我觉得|我认为|我感觉|probably|maybe|allegedly|rumou?red|i think|i guess|i believe/i
 const FIRST_PERSON = /^(?:(?:嗯|那个|其实|就是|对)[，,、\s]*)?(?:我(?:是|有|不|没|想|喜欢|爱|讨厌|一直|平时|经常|通常|需要|不能|不太)|我们(?:是|有|不|没|想|喜欢|需要)|本人(?:是|有|不|喜欢)|自己(?:是|有|喜欢|不)|i(?:'m| am| have| don't| do not| like| love| prefer| hate| work| live)|my\b|we(?:'re| are| have| like| love))/i
-const DURABLE = /喜欢|爱吃|不吃|不喜欢|讨厌|偏好|过敏|不能吃|忌口|平时|一直|通常|习惯|每(?:天|周|月|年)|经常|常常|职业|工作|上班|在读|就读|住在|来自|妻子|丈夫|伴侣|父母|孩子|女儿|儿子|约定|答应过|请记得|别(?:给|叫|用)|不想被|长期|正在学|开始学|最近在学|(?:i|i'm|i am|my)\s+(?:like|love|hate|prefer|always|usually|work|live|allergic|partner|wife|husband|child|remember)/i
-const TRANSIENT = /今天|刚才|刚刚|这次|今晚|明天|后天|下周|下个月|一会儿|刚吃|昨晚|昨天|这两天|today|just now|tonight|tomorrow|next week|last night/i
+const DURABLE = /喜欢|爱吃|不吃|不喜欢|讨厌|偏好|过敏|不能吃|忌口|平时|一直|通常|习惯|每(?:天|周|月|年)|经常|常常|职业|工作|上班|在读|就读|住在|来自|妻子|丈夫|伴侣|父母|孩子|女儿|儿子|约定|答应过|请记得|别(?:给|叫|用)|不想被|长期|(?:i|i'm|i am|my)\s+(?:like|love|hate|prefer|always|usually|work|live|allergic|partner|wife|husband|child|remember)/i
+const TRANSIENT = /今天|刚才|刚刚|这次|今晚|明天|后天|下周|下个月|一会儿|刚吃|昨晚|昨天|这两天|最近.{0,6}(?:学|在学)|正在学|开始学|currently learning|recently learning|started learning|today|just now|tonight|tomorrow|next week|last night/i
 const POSITIVE = /(?<!不)喜欢|(?<!不)吃|爱吃|爱喝|习惯|偏好|会吃|能吃|想要|愿意|仍然|还在|有|like|love|prefer|can eat|want|still|has/i
 const NEGATIVE = /不喜欢|讨厌|不吃|不能吃|忌口|过敏|不想|不再|不会|不愿意|没有|not like|hate|cannot eat|can't eat|allergic|do not want|doesn't want|no longer|does not have/i
 const BOILERPLATE = /^(?:哈+|呵呵+|嘿+|嗯+|哦+|啊+|好|好的|好滴|行|可以|收到|在吗|在|来了|吃了吗|睡了|早|早安|晚安|哈哈+|666+|ok|okay|[？?！!~～…。，,.\s])+$/i
@@ -48,8 +48,8 @@ export function validateAutomaticMemoryCandidate(candidate, transcript, config =
   if (text.length < 4 || text.length > 200 || /[\r\n\u0000-\u001f]/.test(text)) return { ok: false, reason: 'invalid-text' }
   if (!evidence || evidence.length < 4 || evidence.length > 200) return { ok: false, reason: 'missing-evidence' }
   if (UNCERTAIN.test(text) || UNCERTAIN.test(evidence)) return { ok: false, reason: 'uncertain-source' }
-  if (!DURABLE.test(text) || !DURABLE.test(evidence)) return { ok: false, reason: 'not-durable' }
   if (TRANSIENT.test(text)) return { ok: false, reason: 'transient' }
+  if (!DURABLE.test(text) || !DURABLE.test(evidence)) return { ok: false, reason: 'not-durable' }
 
   const quoted = comparable(evidence)
   const lines = sourceLines(transcript).filter((line) => line.uid !== String(config?.botQQ || '') && comparable(line.text).includes(quoted))

@@ -26,7 +26,7 @@ export default {
   version: '1.0.0',
   description: '长期记忆：记事、想起、每日整理、小档案和相处经验',
   tab: 'memory',
-  files: ['features/memory.js', 'features/memory-archive.js', 'features/memory-learning.js', 'features/memory-extractor.js'],
+  files: ['features/memory.js', 'features/memory-archive.js', 'features/memory-learning.js', 'features/memory-extractor.js', 'features/memory-quality.js'],
   provides: ['memory-store'], // 伴生模块经 api.use('memory') 读记忆（SDK 能力声明）
   // 向量通道面板设置（1.4.4）：存 ext.memory.vector*，由 memory-archive 桥接进向量通道
   //（面板填了接口地址即为 source of truth，config.json 的 memory.embeddings 兜底）。

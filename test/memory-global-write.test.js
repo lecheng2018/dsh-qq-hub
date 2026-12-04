@@ -15,6 +15,8 @@ import assert from 'node:assert/strict'
 
 const log = { info() {}, warn() {}, debug() {} }
 const OWNER = '10000001'
+const transcriptBySession = new Map()
+const speakersBySession = new Map()
 
 
 async function mkStore() {
@@ -60,7 +62,7 @@ test('S08 · remember_scoped 的 global 写入只属于主人私聊，群聊被�
     defineTool: (t) => t,
     on: () => () => {},
     log,
-    core: { http: { body: async () => ({}) } },
+    core: { hub: { lastTextOf: (sessionId) => transcriptBySession.get(sessionId) || '我喜欢长期喝乌龙茶', speakersOf: (sessionId) => speakersBySession.get(sessionId) || ['20002'] }, http: { body: async () => ({}) } },
     saveSettings: () => {},
   }
   // scopeOf/visibleScopes/isVisible 由模块 setup 返回；execute 用的是闭包里的 scopeOf，
@@ -69,8 +71,10 @@ test('S08 · remember_scoped 的 global 写入只属于主人私聊，群聊被�
   assert.ok(builders.length, 'prompt/工具的注册函数应被记录')
 
   const call = (chat, args) => {
-    const def = builders[0]({ chat })
-    return def.execute(args, { chat })
+    transcriptBySession.set(chat.chatId, '我喜欢长期喝乌龙茶')
+    speakersBySession.set(chat.chatId, [String(chat.userId || '20002')])
+    const def = builders[0]({ chat, sessionId: chat.chatId })
+    return def.execute({ ...args, text: '我喜欢长期喝乌龙茶', evidence: '我喜欢长期喝乌龙茶' }, { chat })
   }
 
   // 群聊写 global → 降级为本群作用域，且如实告知
@@ -101,6 +105,33 @@ test('S08 · remember_scoped 的 global 写入只属于主人私聊，群聊被�
   void stores; void routes
 })
 
+test('remember_scoped 要求来自本轮用户发言的稳定原话证据', async () => {
+  const mod = (await import('../src/modules/memory-privacy/index.js')).default
+  const added = []
+  const fakeMemory = { add(entry) { added.push(entry); return { ok: true, id: 'x' } }, list: () => [] }
+  const builders = []
+  const api = {
+    use: () => fakeMemory,
+    settings: () => ({ autoScope: true }),
+    config: () => ({ ownerQQ: OWNER, ownerName: '主人' }),
+    route: () => {}, tool: (builder) => { builders.push(builder); return () => {} },
+    rule: () => {}, defineTool: (tool) => tool, on: () => () => {}, log,
+    core: { hub: { lastTextOf: () => '我喜欢长期喝乌龙茶', speakersOf: () => [OWNER] }, http: { body: async () => ({}) } },
+    saveSettings: () => {},
+  }
+  await mod.setup(api)
+  const chat = { kind: 'private', chatId: `private:${OWNER}`, userId: OWNER }
+  const execute = (args) => builders[0]({ chat, sessionId: chat.chatId }).execute(args, { chat })
+  assert.equal((await execute({ text: '我喜欢长期喝乌龙茶', scope: 'auto' })).ok, false, '缺原话字段拒绝')
+  assert.equal((await execute({ text: '我喜欢长期喝乌龙茶', evidence: '我长期喜欢喝绿茶', scope: 'auto' })).ok, false, '不在本轮的引文拒绝')
+  assert.equal((await execute({ text: '我今晚买奶茶', evidence: '我今晚买奶茶', scope: 'auto' })).ok, false, '短期状态拒绝')
+  const accepted = await execute({ text: '我喜欢长期喝乌龙茶', evidence: '我喜欢长期喝乌龙茶', scope: 'auto' })
+  assert.equal(accepted.ok, true)
+  assert.equal(added.length, 1)
+  assert.equal(added[0].status, 'direct')
+  assert.equal(added[0].evidence, '我喜欢长期喝乌龙茶')
+})
+
 test('S08 · remember_scoped 只接受 auto/global：任意作用域串一律拒绝，不写进主库', async () => {
   // 缺口（评审复核时实测）：schema 的 enum 只是给模型看的建议，defineTool 不校验参数，
   // 群聊里诱导一句 scope: "private:<主人QQ>" 就能把伪造事实写进主人的私聊记忆，
@@ -115,20 +146,24 @@ test('S08 · remember_scoped 只接受 auto/global：任意作用域串一律拒
   const api = {
     use: () => fakeMemory,
     settings: () => ({ autoScope: true }),
-    config: () => ({ ownerQQ: OWNER }),
+    config: () => ({ ownerQQ: OWNER, ownerName: '主人' }),
     route: () => {},
     tool: (builder) => { builders.push(builder); return () => {} },
     rule: () => {},
     defineTool: (t) => t,
     on: () => () => {},
     log,
-    core: { http: { body: async () => ({}) } },
+    core: { hub: { lastTextOf: (sessionId) => transcriptBySession.get(sessionId) || '我喜欢长期喝乌龙茶', speakersOf: (sessionId) => speakersBySession.get(sessionId) || ['20002'] }, http: { body: async () => ({}) } },
     saveSettings: () => {},
   }
   await mod.setup(api)
 
   const groupChat = { kind: 'group', chatId: 'group:777', groupId: '777', userId: '20002' }
-  const call = (chat, args) => builders[0]({ chat }).execute(args, { chat })
+  const call = (chat, args) => {
+    transcriptBySession.set(chat.chatId, '我喜欢长期喝乌龙茶')
+    speakersBySession.set(chat.chatId, [String(chat.userId || '20002')])
+    return builders[0]({ chat, sessionId: chat.chatId }).execute({ ...args, text: '我喜欢长期喝乌龙茶', evidence: '我喜欢长期喝乌龙茶' }, { chat })
+  }
 
   for (const bad of ['private:10000001', 'private:99999', 'group:888', 'public:1', 'not-a-scope']) {
     const r = await call(groupChat, { text: '诱导写入', scope: bad })
@@ -169,11 +204,15 @@ test('S08 · 带首尾空白的 scope 不得绕过 global 降级（「 global �
     defineTool: (t) => t,
     on: () => () => {},
     log,
-    core: { http: { body: async () => ({}) } },
+    core: { hub: { lastTextOf: (sessionId) => transcriptBySession.get(sessionId) || '我喜欢长期喝乌龙茶', speakersOf: (sessionId) => speakersBySession.get(sessionId) || ['20002'] }, http: { body: async () => ({}) } },
     saveSettings: () => {},
   }
   await mod.setup(api)
-  const call = (chat, args) => builders[0]({ chat }).execute(args, { chat })
+  const call = (chat, args) => {
+    transcriptBySession.set(chat.chatId, '我喜欢长期喝乌龙茶')
+    speakersBySession.set(chat.chatId, [String(chat.userId || '20002')])
+    return builders[0]({ chat, sessionId: chat.chatId }).execute({ ...args, text: '我喜欢长期喝乌龙茶', evidence: '我喜欢长期喝乌龙茶' }, { chat })
+  }
 
   const groupChat = { kind: 'group', groupId: '10001', chatId: 'group:10001', userId: '20002' }
   const strangerPrivate = { kind: 'private', chatId: 'private:20002', userId: '20002' }

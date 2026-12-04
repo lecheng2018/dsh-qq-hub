@@ -14,6 +14,7 @@
 const ID = 'memory-privacy'
 
 import { createMemoryBus } from '../../features/memory-bus.js'
+import { validateAutomaticMemoryCandidate } from '../../features/memory-quality.js'
 import { visibleScopes, isVisible, scopeOf } from '../../features/memory-scope.js'
 
 export { visibleScopes, isVisible, scopeOf }
@@ -98,19 +99,35 @@ export default {
     })
 
     // ---- 她自己决定记什么：改走主库（同一套作用域/去重/遗忘），本模块不再独立存储 ----
-    api.tool(({ chat }) => {
+    api.tool(({ chat, sessionId }) => {
       if (!chat || chat.kind === 'system') return []
       return api.defineTool({
         name: 'remember_scoped',
-        description: '把一件值得长期记住的事记下来。私聊里记的只有这个私聊看得到，群里的只有这个群看得到；'
+        description: '把一件值得长期记住的事记下来，必须提供本轮用户原话作为 evidence。私聊里记的只有这个私聊看得到，群里的只有这个群看得到；'
           + '要跨聊天通用（比如自己的设定、大家都该知道的事）才用 global。',
         properties: {
           text: { type: 'string', description: '一句话说清这件事，主语写清楚' },
+          evidence: { type: 'string', description: '支持这条记忆的本轮用户原话，必须逐字引用' },
           scope: { type: 'string', enum: ['auto', 'global'], description: 'auto=按当前聊天（推荐），global=所有聊天都能用' },
           importance: { type: 'number', description: '重要程度 0~1，默认 0.6' },
         },
-        required: ['text'],
-        execute: async ({ text, scope, importance }) => {
+        required: ['text', 'evidence'],
+        execute: async ({ text, evidence, scope, importance }) => {
+          const transcript = String(api.core?.hub?.lastTextOf?.(sessionId) || '')
+          const speakers = chat?.kind === 'private'
+            ? [String(chat.userId || '')].filter(Boolean)
+            : [...new Set((api.core?.hub?.speakersOf?.(sessionId) || []).map(String).filter(Boolean))]
+          if (speakers.length !== 1 || !evidence || !transcript) return { ok: false, message: '缺少可核实的本轮原话或无法确认说话人，未保存' }
+          const speakerId = speakers[0]
+          const ownerQQ = String(api.config().ownerQQ || '')
+          const speakerName = speakerId === ownerQQ ? String(api.config().ownerName || '主人') : speakerId
+          const validation = validateAutomaticMemoryCandidate({
+            text,
+            evidence,
+            about: speakerId === ownerQQ ? speakerName : speakerId,
+            about_qq: speakerId,
+          }, `${speakerName}(${speakerId})：${transcript}`, api.config())
+          if (!validation.ok) return { ok: false, message: '这条记忆没有通过原话/稳定性核验，未保存' }
           const liveMem = api.use('memory') || globalThis.qqHub?.modules?.use('memory')
           if (!liveMem?.add) return { ok: false, message: '主记忆库没在跑' }
           // 作用域白名单：schema 里的 enum 只是给模型看的建议，运行时不校验（defineTool 不验参数）。
@@ -125,7 +142,6 @@ export default {
           // 之后所有会话无条件可见：诱导一次就等于向全部会话扩散。
           // 现在：主人私聊 → 按原语义（autoScope 关时写 global）；其它会话 →
           // 一律降级为本会话作用域，并在返回里如实说明，不让模型以为写成了 global。
-          const ownerQQ = String(api.config().ownerQQ || '')
           const isOwnerPrivate = chat?.kind === 'private' && ownerQQ && String(chat?.userId) === ownerQQ
           let demotedToChatScope = false
           let finalScope
@@ -144,6 +160,10 @@ export default {
             // 走总线（1.3.48）：所有记忆写入口收拢到 features/memory-bus.js
             const r = liveMem.add({
               text: String(text || '').trim(),
+              about: speakerId,
+              aboutName: speakerName,
+              evidence: validation.evidence,
+              status: validation.status,
               importance: Math.max(0, Math.min(1, Number(importance) || 0.6)),
               source: 'tool',
               chatId: chat?.chatId || finalScope,

@@ -311,7 +311,7 @@ export function createMemoryLearning({
    *
    * 非致命：梦境出问题只记日志，不影响每日提炼本身的成功率。
    */
-  async function dreamConsolidate({ scopes = [], options = {} } = {}) {
+  async function dreamConsolidate({ scopes = [], options = {}, deriveExperiences = true } = {}) {
     try {
       if (!isActive()) return { ok: false, message: '记忆模块未启用' }
       // listFor 空 scopes 会 fail-closed 返回 []（直接空转）。调用方常常拿不到
@@ -350,7 +350,7 @@ export function createMemoryLearning({
         }))
       if (!facts.length) return { ok: true, skipped: 'no-facts' }
 
-      const out = dreamConsolidateFacts(facts, options)
+      const out = dreamConsolidateFacts(facts, { ...options, deriveExperiences })
       if (!out.ok) return out
 
       // 墓碑落盘：已在库中的条目被合并/证伪时只立墓碑（优先 invalidateMany 一次批量落盘），绝不凭空插入第三条副本造成膨胀
@@ -479,18 +479,12 @@ export function createMemoryLearning({
         log?.warn?.('保存每日整理完成状态失败（已启用内存退避）：', error?.message || error)
         return
       }
-      // 提炼成功后接一次闲时梦境巩固（US-016）。失败不影响上面的成功记录：
-      // 梦境只是把已存事实去重/证伪/归纳，是可重建的派生层。
+      // 提炼成功后接一次事实去重巩固（US-016）。自动整理只维护事实，不生成或写入派生经验。
       //
-      // 依赖契约：**故意不传 scopes**。consolidate() 的返回值只有
-      // { ok, added, insights, days, forgot, blurred, profiles, failed, message } ——
-      // 它既不回传 scopes，也没有 committed 字段，所以这里永远拿不到「刚刚新增了哪些作用域」。
-      // 而 dreamConsolidate() 在自己内部就有推导：不传 scopes 时它从实际存储
-      // （load().items 里所有非空 scope）取全量作用域。让调用方再猜一次只会多一个断点
-      // —— 本缺陷的根因就是这里按不存在的 r.scopes / r.committed 推导，结果恒为 []，
-      // 于是 `if (scopes.length)` 永远为假，梦境一次都没跑过。
+      // 不传 scopes：dreamConsolidate() 从实际存储推导全部非空作用域。
+      // 自动整理只做事实去重/证伪；经验归纳保留给显式手动调用。
       try {
-        const dream = await dreamConsolidate()
+        const dream = await dreamConsolidate({ deriveExperiences: false })
         // 没有可巩固的事实是正常情况（例如本次整理只更新了旧条目），不打日志。
         if (dream?.ok && !dream.skipped) {
           log?.info?.(`梦境巩固完成：合并 ${dream.merges?.length || 0}、证伪 ${dream.conflicts?.length || 0}、经验 ${dream.experiences?.length || 0}`)

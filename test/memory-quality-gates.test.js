@@ -36,6 +36,9 @@ test('准入拒绝无引文、编造引文、机器人发言、冒充主人和�
 
 test('短期状态、猜测和语义相反的摘要拒绝准入', () => {
   assert.equal(validateAutomaticMemoryCandidate({ ...valid, text: '我明天要去杭州', evidence: '我明天要去杭州' }, '主人(10001)：我明天要去杭州', config).ok, false)
+  for (const state of ['我最近在学游泳', '我最近学游泳', '我正在学游泳']) {
+    assert.equal(validateAutomaticMemoryCandidate({ ...valid, text: state, evidence: state }, `主人(10001)：${state}`, config).ok, false)
+  }
   assert.equal(validateAutomaticMemoryCandidate({ ...valid, text: '我可能不吃香菜', evidence: '我可能不吃香菜' }, '主人(10001)：我可能不吃香菜', config).ok, false)
   assert.equal(validateAutomaticMemoryCandidate({ ...valid, text: '我喜欢香菜', evidence: '我不喜欢香菜' }, '主人(10001)：我不喜欢香菜', config).ok, false)
 })
