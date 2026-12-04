@@ -78,27 +78,39 @@ test('resolveEntryAbout：私聊里没给 about_qq 也不许兜底成聊天对�
   }
 })
 
-test('resolveEntryAbout：真是指人时口径不变（旧行为零破坏）', () => {
+test('resolveEntryAbout：明确的人物对象保留归因，无对象名不推测聊天对方', () => {
   const speakers = collectSpeakers(GROUP_TRANSCRIPT)
-  // 群里点名某人 + 给了 QQ
   assert.equal(resolveEntryAbout({
     aboutText: '群友甲', qq: OWNER, chatId: `group:${GID}`, ownerName: '主人', botQQ: BOT, speakers,
   }), OWNER)
-  // 主人的称呼
   assert.equal(resolveEntryAbout({
-    aboutText: '主人', qq: '', chatId: `private:${OWNER}`, ownerName: '主人', botQQ: BOT, speakers,
-  }), OWNER, 'aboutName 是「主人」时仍按旧口径落主人 QQ')
-  // 模型压根没写对象名 → 完全沿用旧口径
+    aboutText: '主人', qq: '', chatId: `private:${PEER}`, ownerName: '主人', ownerQQ: OWNER, botQQ: BOT, speakers,
+  }), '', '主人称呼不能把私聊对方错认成主人')
   assert.equal(resolveEntryAbout({
     aboutText: '', qq: PEER, chatId: `group:${GID}`, ownerName: '主人', botQQ: BOT, speakers,
-  }), PEER)
+  }), '', '群聊无对象名时不能仅凭 QQ 猜测对象')
   assert.equal(resolveEntryAbout({
-    aboutText: '', qq: '', chatId: `private:${OWNER}`, ownerName: '主人', botQQ: BOT, speakers,
-  }), OWNER, '私聊无对象名时兜底聊天对方（旧行为）')
-  // bot 自己的 QQ 永不当作对象
+    aboutText: '', qq: OWNER, chatId: `private:${PEER}`, ownerName: '主人', ownerQQ: OWNER, botQQ: BOT, speakers,
+  }), '', '私聊无对象名时不能用模型提供的 about_qq 归因对方')
+  assert.equal(resolveEntryAbout({
+    aboutText: '', qq: '', chatId: `private:${PEER}`, ownerName: '主人', ownerQQ: OWNER, botQQ: BOT, speakers,
+  }), '', '私聊无对象名时不兜底聊天对方')
   assert.equal(resolveEntryAbout({
     aboutText: '', qq: BOT, chatId: `group:${GID}`, ownerName: '主人', botQQ: BOT, speakers,
   }), '')
+})
+
+test('resolveEntryAbout：私聊明确指向对方且身份可靠时才兜底', () => {
+  const speakers = collectSpeakers(`对方(${PEER})：我最近开始练习游泳`)
+  assert.equal(resolveEntryAbout({
+    aboutText: '对方', qq: '', chatId: `private:${PEER}`, ownerName: '主人', ownerQQ: OWNER, botQQ: BOT, speakers,
+  }), PEER)
+  assert.equal(resolveEntryAbout({
+    aboutText: '对方', qq: OWNER, chatId: `private:${PEER}`, ownerName: '主人', ownerQQ: OWNER, botQQ: BOT, speakers,
+  }), '', 'about_qq 与私聊对象冲突时拒绝归因')
+  assert.equal(resolveEntryAbout({
+    aboutText: 'OpenAI', qq: '', chatId: `private:${PEER}`, ownerName: '主人', ownerQQ: OWNER, botQQ: BOT, speakers,
+  }), '', '第三方实体不因私聊作用域而归给对方')
 })
 
 test('resolveEntryAbout：脏输入不抛，缺 speakers 时按最保守口径', () => {
@@ -111,16 +123,16 @@ test('resolveEntryAbout：脏输入不抛，缺 speakers 时按最保守口径',
 // 评审补刀：about_qq 本身也要可溯（事故形状 = 对象名留空/错挂 + about_qq 填主人）
 // ---------------------------------------------------------------------------
 
-test('resolveEntryAbout：对象名留空时，about_qq 必须是流水里真说过话的人', () => {
+test('resolveEntryAbout：对象名留空时不接受任何 about_qq，即使 QQ 是流水发言人', () => {
   // 主人（OWNER）没有在这段流水里发言——模型却把条目挂到主人 QQ 上（#304 旧版会照收 → 永生）
   const speakers = collectSpeakers(`群友乙(${PEER})：最新模型都有哪些\n我：现在主力就是 GPT-6 一家`)
   assert.equal(resolveEntryAbout({
     aboutText: '', qq: OWNER, chatId: `group:${GID}`, ownerName: '主人', ownerQQ: OWNER, botQQ: BOT, speakers,
   }), '', '没写对象名 ≠ 免检：QQ 落不到真实发言人头上就不许挂')
-  // 同一条若给的是流水里确实说过话的人的号 → 照常落库
+  // 即使 QQ 确实是流水里说过话的人，没有对象名也不足以证明这条事实是在说他
   assert.equal(resolveEntryAbout({
     aboutText: '', qq: PEER, chatId: `group:${GID}`, ownerName: '主人', ownerQQ: OWNER, botQQ: BOT, speakers,
-  }), PEER)
+  }), '', '无对象名时不能仅凭已知发言人 QQ 猜对象')
 })
 
 test('resolveEntryAbout：写了人名就必须挂这个人自己的号（归因错误不放行）', () => {

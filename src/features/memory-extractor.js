@@ -101,16 +101,11 @@ export function collectSpeakers (transcript) {
 /**
  * 条目「关于谁」的落库口径（2026-12-03 记忆投毒事故）。
  *
- * 旧逻辑：模型没给 about_qq 时，私聊一律兜底成聊天对方的 QQ；给了 about_qq 就照收。
- * 于是「OpenAI 发了哪些模型」这类**第三方实体**事实被记成「关于主人」——
- * `isOwnerMemory` 命中 → `shouldForget` 恒假 → 一条 status=guess 的猜测变成永不遗忘的"事实"，
- * 之后每轮都以确定口吻注入（真机：把 GPT-6.2 记成 2025 年、答出根本不存在的 6.1）。
- *
- * 新口径：about 只有在指向「这段流水里真实出现过的人」（或主人的称呼）时才落 QQ；
- * 指向产品/公司/模型名等第三方实体时留空——事实照样记，但按普通条目正常衰减，不再永生。
- * 评审补刀（两道旁路）：①没写对象名时 about_qq 不再照收——事故形状正是「对象留空/写第三方名、
- * about_qq 填主人 QQ」，QQ 号必须能落到流水里真实出现过的人头上；②写了人名但 QQ 对不上该人
- * 在流水里的号——归因错误，同样不落，宁可留空按普通条目衰减。
+ * about 只有在指向「这段流水里真实出现过的人」（或主人的称呼）时才落 QQ；
+ * 指向产品/公司/模型名等第三方实体时留空——事实照样记，但按普通条目正常衰减。
+ * 没有对象名时不接受模型单方面提供的 about_qq：私聊不兜底聊天对方，群聊里
+ * 即使 QQ 是已知发言人，也不能仅凭号码证明这条事实是在说那个人。
+ * 写了对象名的，其 QQ 还必须在流水身份中可核验；私聊写明「对方」时才补聊天作用域身份。
  */
 export function resolveEntryAbout ({ aboutText = '', qq = '', chatId = '', ownerName = '主人', ownerQQ = '', botQQ = '', speakers } = {}) {
   const name = String(aboutText || '').trim()
@@ -118,23 +113,25 @@ export function resolveEntryAbout ({ aboutText = '', qq = '', chatId = '', owner
   const names = speakers?.names
   const qqByName = speakers?.qqByName
   const ownerNamed = Boolean(name) && name === ownerName
-  // 写了对象名就必须是个「人」：主人的称呼，或这段流水里真实出现过的人。
-  if (name && !ownerNamed && !(names?.has?.(name) ?? false)) return ''
+  const privatePeer = String(chatId || '').startsWith('private:') ? String(chatId).slice(8) : ''
+  const peerIdentityReliable = /^\d{5,}$/.test(privatePeer) && privatePeer !== String(botQQ)
+  const peerNamed = name === '对方' && peerIdentityReliable
+  // 写了对象名就必须是个「人」：主人称呼、明确的私聊对方，或流水里真实出现过的人。
+  if (name && !ownerNamed && !peerNamed && !(names?.has?.(name) ?? false)) return ''
   if (digits.length >= 5 && digits !== String(botQQ)) {
-    const knownQqs = new Set(qqByName ? [...qqByName.values()] : [])
+    // 没有对象名时不接受模型单方面提供的 about_qq：群聊里「QQ 恰好是已知发言人」
+    // 也不足以证明这条事实是在说那个人，宁可留空按普通条目衰减。
     const ok = ownerNamed
       ? digits === String(ownerQQ)
-      : name
-        ? (qqByName?.get?.(name) ?? '') === digits
-        : knownQqs.has(digits)
+      : peerNamed
+        ? digits === privatePeer
+        : Boolean(name) && (qqByName?.get?.(name) ?? '') === digits
     return ok ? digits : ''
   }
-  // 没给可用 QQ 号：没写名字或写的是主人称呼，沿用旧口径「私聊兜底成聊天对方」；
-  // 具名的人没配上号 → 留空。
-  if (!name || ownerNamed) {
-    if (String(chatId || '').startsWith('private:')) return String(chatId).slice(8)
-  }
-  return ''
+  if (!privatePeer || !name) return ''
+  if (ownerNamed) return String(ownerQQ) === privatePeer ? privatePeer : ''
+  if (name === '对方') return privatePeer
+  return (qqByName?.get?.(name) ?? '') === privatePeer ? privatePeer : ''
 }
 
 export function createMemoryExtractor({ dsh, getConfig, relatedTo, commit, isActive, addMany, reflect, batchState, scopeOf, recoveryError, log, consolidation }) {
