@@ -670,6 +670,26 @@ test('同一 QQ 回合内的 DSH 子轮次保留限额和已收集来源', () =>
   turns.dispose()
 })
 
+test('旧宿主含 tool-call 的中间 assistant 文本不作为投递候选，最终已提交正文仍可消费', () => {
+  const turns = createLookupTurns()
+  const record = turns.begin('s1', 'group:1')
+  record.queries.add('lookup')
+  turns.observe({ id: 's1' }, { type: 'turn/start', data: { turn: 8 } })
+  turns.observe({ id: 's1' }, { type: 'tool/call', data: { turn: 8, name: 'web_lookup' } })
+  turns.observe({ id: 's1' }, { type: 'assistant/message', data: { turn: 8, message: { content: [
+    { type: 'text', text: '我查一下，稍等' },
+    { type: 'tool-call', id: 'lookup-1', name: 'web_lookup', input: {} },
+  ] } } })
+  turns.observe({ id: 's1' }, { type: 'turn/start', data: { turn: 9 } })
+  assert.equal(record.committedTexts.length, 0, '带工具调用的 step 正文不能作为旧宿主投递候选')
+  assert.equal(turns.take({ chatId: 'group:1' }, '我查一下，稍等'), null, '中间工具步文本不能消耗来源')
+  turns.observe({ id: 's1' }, { type: 'assistant/message', data: { turn: 9, message: { content: [{ type: 'text', text: '查到了，答案在这里' }] } } })
+  turns.observe({ id: 's1' }, { type: 'turn/end', data: { turn: 9, reason: { kind: 'completed' } } })
+  assert.equal(turns.take({ chatId: 'group:1' }, '我查一下，稍等'), null, '中间文本不能在完成后冒充最终正文')
+  assert.equal(turns.take({ chatId: 'group:1' }, '查到了，答案在这里'), record, '拒绝中间文本后，最终已提交步骤仍应消费本轮来源')
+  turns.dispose()
+})
+
 test('旧宿主同群回合串行时，只接受实际 DSH 子轮正文的精确拼接', () => {
   const turns = createLookupTurns()
   const record = turns.begin('s1', 'group:1')

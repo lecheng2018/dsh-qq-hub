@@ -59,6 +59,7 @@ export function createLookupTurns() {
     } else if (event.type === 'assistant/message' && !data.interrupted && !record.ended) {
       record.dshTurn ??= data.turn
       const parts = Array.isArray(data.message?.content) ? data.message.content : []
+      record.lastStepHasToolCall = record.lastStepHasToolCall || parts.some((part) => part && ['tool-call', 'tool_call', 'tool_use'].includes(part.type))
       const text = parts.filter((part) => part?.type === 'text').map((part) => part.text).join('').trim()
       if (text) record.lastText = text
     } else if (event.type === 'turn/end') {
