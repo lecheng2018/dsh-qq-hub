@@ -364,6 +364,7 @@ export function consolidate(facts, options = {}) {
   const conflictFloor = Math.max(0, Math.min(1, num(opts.conflictOverlap, DEFAULT_DREAM_OPTIONS.conflictOverlap)))
   const minCluster = Math.max(2, Math.floor(num(opts.minCluster, DEFAULT_DREAM_OPTIONS.minCluster)))
   const maxEvidence = Math.max(1, Math.floor(num(opts.maxEvidence, DEFAULT_DREAM_OPTIONS.maxEvidence)))
+  const deriveExperiences = opts.deriveExperiences !== false
 
   // —— fail-closed：容器非法直接拒绝，不产出半成品 ——
   if (!Array.isArray(facts)) {
@@ -541,6 +542,7 @@ export function consolidate(facts, options = {}) {
   }
   const experiences = []
   for (const ck of [...clusterMap.keys()].sort()) {
+    if (!deriveExperiences) break
     const members = clusterMap.get(ck)
     if (members.length < minCluster) continue
     const freq = new Map()

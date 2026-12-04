@@ -51,7 +51,7 @@ test('scopeVisible：私聊记忆在群里不可见，在别的私聊也不可�
 
 test('端到端：私聊记住猫名，群里检索不到、私聊能检索到', () => {
   store.add({ text: '主人的猫叫粥粥', about: '20002', aboutName: '主人', importance: 0.9,
-              source: 'tool', chatId: PRIVATE.chatId, scope: store.scopeOfChat(PRIVATE) })
+              source: 'user', chatId: PRIVATE.chatId, scope: store.scopeOfChat(PRIVATE) })
 
   // 私聊：能想起来
   const inPrivate = store.recall('猫叫什么', { about: '20002', chat: PRIVATE })
@@ -75,7 +75,7 @@ test('recallHint 也走作用域（模型拿不到群里被过滤的内容）', 
 
 test('群里记的事不会漏到私聊', () => {
   store.add({ text: '这个群周末要聚餐', about: '', importance: 0.7,
-              source: 'tool', chatId: GROUP.chatId, scope: store.scopeOfChat(GROUP) })
+              source: 'user', chatId: GROUP.chatId, scope: store.scopeOfChat(GROUP) })
   assert.ok(store.recall('聚餐', { chat: GROUP }).some((h) => h.it.text.includes('聚餐')), '群里能想起')
   assert.ok(!store.recall('聚餐', { chat: PRIVATE }).some((h) => h.it.text.includes('聚餐')), '私聊不该想起群里的')
 })
@@ -199,7 +199,7 @@ test('clearScope 对群聊只清那个群', () => {
 
 test('topicScore 只在当前聊天可见的记忆里算（陌生群拿不到主人私聊的话题）', () => {
   store.add({ text: '主人在折腾 NAS 自建影音库和 Docker 部署', about: String(cfg.ownerQQ), importance: 0.9,
-              source: 'tool', chatId: PRIVATE.chatId, scope: store.scopeOfChat(PRIVATE) })
+              source: 'user', chatId: PRIVATE.chatId, scope: store.scopeOfChat(PRIVATE) })
   const stranger = { chatId: 'group:333444555', kind: 'group', groupId: '333444555' }
   assert.equal(store.topicScore('你们有玩 NAS 的吗', stranger), 0, '陌生群不该因为主人私聊的记忆而「感兴趣」')
   assert.equal(store.topicScore('Docker 怎么部署', stranger), 0, '同上，Docker 也不行')

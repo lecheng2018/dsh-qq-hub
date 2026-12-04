@@ -31,10 +31,10 @@ function fixture(t, respond) {
   return { dir, store, logs, deleted, calls: () => calls, state: () => JSON.parse(readFileSync(join(dir, 'memory/state.json'), 'utf8')) }
 }
 
-for (const mode of ['throw', 'invalid-json', 'reflect-failure']) {
+for (const mode of ['throw', 'invalid-json']) {
   test(`consolidate safety: ${mode} 返回可定位失败、不推进当天进度、不删除流水`, async (t) => {
     const f = fixture(t, ({ system }) => {
-      if (mode === 'throw' || (mode === 'reflect-failure' && system.includes('{"insights"'))) throw new Error('模型服务不可用')
+      if (mode === 'throw') throw new Error('模型服务不可用')
       if (mode === 'invalid-json') return '不是合法的 JSON 数组'
       return '[]'
     })

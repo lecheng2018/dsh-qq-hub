@@ -1,7 +1,7 @@
 // 记忆召回与融合检索：BM25 主通道 + 向量 RRF + 可选 cross-encoder 精排，
 // 召回命中日志/节流、同会话冷却去噪、上下文装配、群背景补充与相关度评分。
 
-import { buildIndex, search, cutAtSentence, memoryLine, retention, tokenize } from './memory-core.js'
+import { buildIndex, isUnverifiedMemory, search, cutAtSentence, isProfileFact, memoryLine, profileSourcesTrusted, retention, tokenize } from './memory-core.js'
 import { visibleScopes } from './memory-scope.js'
 import { fuseRrf } from './memory-vector.js'
 import { createReranker, parseMinScore } from './memory-rerank.js'
@@ -80,6 +80,16 @@ export function createMemoryRecall({ getConfig, hub, chatLog, log, session, inde
 
   // ---------- BM25 主通道 ----------
 
+  // 自动注入只使用已确认事实；guess/hearsay 仍可由 recall_memory 显式查阅。
+  function automaticFact(h) {
+    const item = h?.it
+    return Boolean(item && !isUnverifiedMemory(item))
+  }
+
+  function guessesLast(a, b) {
+    return Number(a.it.status === 'guess') - Number(b.it.status === 'guess')
+  }
+
   function recallBm25(query, { about, limit, context = '', chat = null, scopes = null } = {}) {
     const max = limit ?? getConfig().memory.recallCount
     const inScopes = (scope) => Array.isArray(scopes) && scopes.includes(String(scope))
@@ -105,13 +115,13 @@ export function createMemoryRecall({ getConfig, hub, chatLog, log, session, inde
       }
       idx = buildIndex(merged)
     } else idx = buildIndex([])
-    const hits = scoped(search(idx, query, { about, limit: chat || Array.isArray(scopes) ? max * 3 : max })).slice(0, max)
-    if (context && hits.length < max) {
+    const hits = scoped(search(idx, query, { about, limit: idx.N })).sort(guessesLast).slice(0, max)
+    if (context && (hits.length < max || hits.some((h) => h.it.status === 'guess'))) {
       const have = new Set(hits.map((h) => h.it.id))
-      for (const h of scoped(search(idx, context, { about, limit: max * 3, minScore: 0.5 }))) {
-        if (hits.length >= max) break
+      for (const h of scoped(search(idx, context, { about, limit: idx.N, minScore: 0.5 }))) {
         if (!have.has(h.it.id)) hits.push({ ...h, score: h.score * 0.6, why: [...(h.why || []), '（上一句）'] })
       }
+      return hits.sort(guessesLast).slice(0, max)
     }
     return hits
   }
@@ -157,7 +167,7 @@ export function createMemoryRecall({ getConfig, hub, chatLog, log, session, inde
     const rerankEnabled = reranker.current?.enabled()
     const rerankCap = rerankEnabled ? Math.max(max, Number(reranker.current.status()?.topN) || 20) : max
     const poolLimit = Math.max(max * 2, rerankCap)
-    const bm25 = recallBm25(q, { about, limit: poolLimit, context, chat, scopes })
+    const bm25 = recallBm25(q, { about, limit: poolLimit + (excluded?.size || 0), context, chat, scopes })
       .filter((h) => !excluded || !excluded.has(String(h.it.id)))
       .slice(0, poolLimit)
 
@@ -165,10 +175,24 @@ export function createMemoryRecall({ getConfig, hub, chatLog, log, session, inde
     const targetScopes = vectorScopesFor(chat, scopes)
     const byScopeMap = new Map()
     const activeScopes = []
+    let vectorCandidateLimit = 0
     for (const scope of targetScopes) {
       const idx = indexFor(scope)
-      if (!idx || !idx.docs || !idx.docs.length) continue
-      byScopeMap.set(scope, new Map(idx.docs.map((d) => [String(d.it.id), d.it])))
+      if (!idx?.docs?.length) continue
+      const byId = new Map()
+      let guesses = 0
+      for (const { it } of idx.docs) {
+        const id = String(it.id)
+        if (it.invalidAt || excluded?.has(id)) continue
+        if (chat ? (!scopeVisible(it.scope, chat) || !personaVisible(it, chat)) : !personaVisible(it, it.scope)) continue
+        byId.set(id, it)
+        if (it.status === 'guess') guesses++
+      }
+      if (!byId.size) continue
+      byScopeMap.set(scope, byId)
+      // 混合池即使所有推测的余弦分都更高，也要给合格的事实留出位置。
+      const topK = guesses < byId.size ? poolLimit + guesses : poolLimit
+      vectorCandidateLimit = Math.max(vectorCandidateLimit, Math.min(topK, byId.size))
       activeScopes.push(scope)
     }
     const vecSeen = new Set()
@@ -185,25 +209,24 @@ export function createMemoryRecall({ getConfig, hub, chatLog, log, session, inde
             const m = byScopeMap.get(String(sc))
             return m ? new Set(m.keys()) : new Set()
           },
-          topK: poolLimit,
+          topK: vectorCandidateLimit,
           timeoutMs: 2500,
           minCos,
         })
       } catch { raw = [] }
       for (const c of raw) {
         const id = String(c.id)
-        if ((excluded && excluded.has(id)) || vecSeen.has(id)) continue
-        const byId = byScopeMap.get(String(c.scope))
-        const it = byId ? byId.get(id) : null
-        if (!it || it.invalidAt) continue
-        if (chat ? (!scopeVisible(it.scope, chat) || !personaVisible(it, chat)) : !personaVisible(it, it.scope)) continue
+        if (vecSeen.has(id)) continue
+        const it = byScopeMap.get(String(c.scope))?.get(id)
+        if (!it) continue
         vecSeen.add(id)
         const w = (0.6 + 0.8 * (Number(it.importance) || 0.5)) * (0.55 + 0.45 * retention(it, now))
         vecHits.push({ it, score: c.cos * w, why: ['（语义召回）'] })
       }
     }
-    vecHits.sort((a, b) => b.score - a.score)
-    let hits = fuseRrf(bm25, vecHits.slice(0, poolLimit), { limit: rerankCap })
+    vecHits.sort((a, b) => guessesLast(a, b) || b.score - a.score)
+    const fused = fuseRrf(bm25, vecHits.slice(0, poolLimit), { limit: poolLimit * 2 })
+    let hits = fused.sort(guessesLast).slice(0, rerankCap)
     let rerankFilteredAll = false
     if (rerankEnabled) {
       const preCount = hits.length
@@ -212,7 +235,7 @@ export function createMemoryRecall({ getConfig, hub, chatLog, log, session, inde
       const effectiveMinScore = argMinScore !== undefined
         ? argMinScore
         : (cfgMinScore !== undefined ? cfgMinScore : DEFAULT_RERANK_MIN_SCORE)
-      hits = await reranker.current.rerank(q, hits, { minScore: effectiveMinScore })
+      hits = (await reranker.current.rerank(q, hits, { minScore: effectiveMinScore })).sort(guessesLast)
       if (preCount > 0 && hits.length === 0) rerankFilteredAll = true
     }
     hits = hits.slice(0, max)
@@ -223,6 +246,10 @@ export function createMemoryRecall({ getConfig, hub, chatLog, log, session, inde
   }
 
   // ---------- 上下文装配 ----------
+
+  function recentContextEvents(chat) {
+    return recentEvents(24, Infinity, chat).filter((m) => !isUnverifiedMemory(m)).slice(0, 4)
+  }
 
   function contextFor(chat, sessionId) {
     return withSnapshot(() => contextForInner(chat, sessionId))
@@ -235,7 +262,7 @@ export function createMemoryRecall({ getConfig, hub, chatLog, log, session, inde
     const people = chat.kind === 'group' ? (hub?.speakersOf?.(sessionId) || []).slice(0, 3) : chat.userId ? [chat.userId] : []
     const pScope = scopeOfChat(chat)
     const isProfileMatch = (p) => {
-      if (!p) return false
+      if (!p || !profileSourcesTrusted(p, load().items)) return false
       const pid = String(p.personaId || p.persona || '').trim()
       if (pid && pid !== currentPersona) return false
       // T3.8：与 profileOf / memory-persona-track 同口径 —— 无标签历史档案只属于默认人设，
@@ -258,7 +285,7 @@ export function createMemoryRecall({ getConfig, hub, chatLog, log, session, inde
     const isGroupChat = chat.kind === 'group'
     const pKey = personKey(chat)
     const rawIns = reflectionContext ? insightsOf(pKey, currentPersona) : []
-    const ins = isGroupChat ? rawIns.filter((item) => item?.origin === 'manual') : rawIns
+    const ins = rawIns.filter((item) => item && item.status !== 'guess' && (!isGroupChat || item.origin === 'manual'))
     if (ins.length) parts.push('（和' + (isGroupChat ? '这个群' : '对方') + '相处的经验，照着做就好，不用说出来：' + ins.map((x) => x.text).join('；') + '）')
     const rawSty = styleContext ? styleOf(pKey, currentPersona) : []
     const sty = isGroupChat ? (styleSourceOf(pKey)?.origin === 'manual' ? rawSty : []) : rawSty
@@ -279,7 +306,7 @@ export function createMemoryRecall({ getConfig, hub, chatLog, log, session, inde
       if (days === 1) return `昨天 ${hm} `
       return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${hm} `
     }
-    const recent = recentEvents(24, 4, chat)
+    const recent = recentContextEvents(chat)
     if (recent.length) parts.push('（你最近做过的事：' + recent.map((m) => `${stableEventTime(m.at)}${m.text}`).join('；') + '。聊到了可以自然提起。）')
     return parts.join('\n')
   }
@@ -350,7 +377,7 @@ export function createMemoryRecall({ getConfig, hub, chatLog, log, session, inde
     const q = String(queryText || '').trim()
     if (!q) return ''
     const backdrop = groupBackdrop(chat, q)
-    const recent = recentEvents(24, 4, chat)
+    const recent = recentContextEvents(chat)
     const { ids: cooledIds, hasPriorTurns } = recentSessionRecalled(sessionId)
     const shown = new Set([...recent.map((m) => m.id), ...cooledIds])
     const about = chat && chat.kind === 'private' ? chat.userId
@@ -359,7 +386,7 @@ export function createMemoryRecall({ getConfig, hub, chatLog, log, session, inde
     const ctxText = q.length < 12 ? String(prevText || '').slice(-300) : ''
     const maxItems = Math.max(1, Math.min(20, Math.round(Number(cfg.hintCount) || 8)))
     const maxChars = Math.max(120, Math.min(2000, Math.round(Number(cfg.hintMaxChars) || 600)))
-    const hits = recall(q, { about, where: (chat && chat.chatId) || '', context: ctxText, chat }).filter((h) => !shown.has(h.it.id)).slice(0, maxItems)
+    const hits = recall(q, { about, where: (chat && chat.chatId) || '', context: ctxText, chat }).filter((h) => automaticFact(h) && !shown.has(h.it.id)).slice(0, maxItems)
     return hintBody(hits, { chat, shown, backdrop, maxItems, maxChars, sessionId, allowFallback: !hasPriorTurns })
   }
 
@@ -372,8 +399,8 @@ export function createMemoryRecall({ getConfig, hub, chatLog, log, session, inde
     }
     if (!hits.length && allowFallback) {
       const fallback = (chat ? indexFor(chat).docs : [])
-        .filter((d) => !d.it.invalidAt && !shown.has(d.it.id) && personaVisible(d.it, chat))
-        .sort((a, b) => (Number(b.it.importance) || 0.5) - (Number(a.it.importance) || 0.5) || b.it.at - a.it.at)
+        .filter((d) => !d.it.invalidAt && !shown.has(d.it.id) && personaVisible(d.it, chat) && automaticFact(d))
+        .sort((a, b) => guessesLast(a, b) || (Number(b.it.importance) || 0.5) - (Number(a.it.importance) || 0.5) || b.it.at - a.it.at)
         .slice(0, 2)
         .map((d) => ({ it: d.it, score: 0.3, why: ['（泛问兜底·最近重要）'] }))
       hits.push(...fallback)
@@ -406,7 +433,7 @@ export function createMemoryRecall({ getConfig, hub, chatLog, log, session, inde
     if (!vec?.enabled()) return recallHint(chat, queryText, prevText, { sessionId })
     try {
       const backdrop = groupBackdrop(chat, q)
-      const recent = recentEvents(24, 4, chat)
+      const recent = recentContextEvents(chat)
       const { ids: cooledIds, hasPriorTurns } = recentSessionRecalled(sessionId)
       const shown = new Set([...recent.map((m) => m.id), ...cooledIds])
       const about = chat && chat.kind === 'private' ? chat.userId
@@ -423,7 +450,9 @@ export function createMemoryRecall({ getConfig, hub, chatLog, log, session, inde
         chat,
         excludeIds: shown,
       })
-      return hintBody(hits, { chat, shown, backdrop, maxItems, maxChars, sessionId, allowFallback: !hasPriorTurns && !hits.rerankFilteredAll })
+      const filtered = hits.filter(automaticFact)
+      if (hits.rerankFilteredAll) Object.defineProperty(filtered, 'rerankFilteredAll', { value: true, enumerable: false })
+      return hintBody(filtered, { chat, shown, backdrop, maxItems, maxChars, sessionId, allowFallback: !hasPriorTurns && !filtered.rerankFilteredAll })
     } catch (error) {
       return recallHint(chat, queryText, prevText, { sessionId })
     }

@@ -41,6 +41,8 @@ function dshCapturing(params, outputs) {
   }
 }
 
+const acceptAll = (candidate) => ({ ok: true, status: 'direct', evidence: candidate.evidence || '已核验的测试原话', speakerId: String(candidate.about_qq || '10002') })
+
 const baseCfg = (persona = {}) => ({
   ownerQQ: '10001',
   botQQ: '20002',
@@ -61,6 +63,7 @@ test('记忆提炼：提示词里的角色名跟着卡走，不再写死', async
     relatedTo: () => [],
     commit: () => true,
     isActive: () => true,
+    validateCandidate: acceptAll,
   })
   assert.equal(await extractor.extractFacts('private:10002', '小明：我不吃香菜'), 1)
   assert.match(params[0].system, /你帮一个叫「小白鲸」的聊天角色/)
@@ -80,6 +83,7 @@ test('记忆提炼：认自己是靠身份中枢的自称正则，不是写死�
     relatedTo: () => [],
     commit: (item) => { committed.push(item.about); return true },
     isActive: () => true,
+    validateCandidate: acceptAll,
   })
   await extractor.extractFacts('private:10002', '内容')
   assert.deepEqual(committed, ['小明'], '她自己（卡名/我）的条目不该落成关于别人的事实')
@@ -98,6 +102,7 @@ test('按群人设分流：同一个后台链路，不同群用各自的卡', as
     relatedTo: () => [],
     commit: () => true,
     isActive: () => true,
+    validateCandidate: acceptAll,
   })
   await extractor.extractFacts('group:777', '群聊内容')
   await extractor.extractFacts('group:888', '群聊内容')

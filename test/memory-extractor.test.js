@@ -2,6 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createMemoryExtractor } from '../src/features/memory-extractor.js'
 
+const acceptCandidate = () => ({ ok: true, status: 'direct', evidence: '已核验的测试原话', speakerId: '12345' })
+
 function dshWithText(text) {
   return {
     llm: {
@@ -21,6 +23,16 @@ function fixture(output, commits = []) {
       relatedTo: () => [],
       commit: (item, context) => { commits.push({ item, context }); return true },
       isActive: () => true,
+      validateCandidate: (candidate, transcript) => ({
+        ok: true,
+        status: 'direct',
+        evidence: candidate.evidence || '已核验的测试原话',
+        speakerId: (() => {
+          const raw = candidate.about_qq
+          const explicit = typeof raw === 'string' || Number.isSafeInteger(raw) ? String(raw) : ''
+          return explicit || (String(transcript).match(/\((\d{5,})\)/) || [])[1] || '12345'
+        })(),
+      }),
     }),
   }
 }
@@ -33,6 +45,18 @@ test('extractor 解析模型事实并通过提交边界返回计数，不直接�
   assert.equal(f.commits[0].item.text, '小明不吃香菜，点外卖先确认')
   assert.equal(f.commits[0].context.about, '12345')
   assert.equal(f.commits[0].context.chatId, 'private:10002')
+})
+
+test('非主人私聊中，明确指称主人必须匹配配置的主人 QQ，所有写入操作共用检查', async () => {
+  const badQQs = [undefined, null, '', '12', 'QQ10001', ['10001'], '10002', '20002']
+  for (const op of ['add', 'update', 'outdated']) {
+    const entries = badQQs.map((about_qq) => ({ op, id: 'm1', text: '主人周末骑车', about: ' 主人 ', about_qq }))
+    entries.push({ op: 'add', text: '主人喜欢喝茶', about: '主人', about_qq: 10001 })
+    entries.push({ op: 'add', text: '小张最近在学游泳', about: '小张' })
+    const f = fixture(JSON.stringify(entries))
+    assert.equal(await f.extractor.extractFacts('private:10002', '小张(10002)：我最近在学游泳'), 2)
+    assert.deepEqual(f.commits.map(({ context }) => context.about), ['10001', '10002'])
+  }
 })
 
 test('extractor 拒绝无效 JSON，模型结果不产生提交副作用', async () => {
@@ -53,6 +77,7 @@ test('提交中途失败时报告已提交条数，供批次标记待核对', as
       return true
     },
     isActive: () => true,
+    validateCandidate: acceptCandidate,
   })
   await assert.rejects(extractor.extractFacts('private:10002', '内容'), (error) => {
     assert.equal(error.message, '档案写入失败')
@@ -75,6 +100,7 @@ test('截断数组只改答一次，合法后提交完整结果且不静默截�
     relatedTo: () => [],
     commit: (item) => { commits.push(item); return true },
     isActive: () => true,
+    validateCandidate: acceptCandidate,
   })
   const added = await extractor.extractFacts('private:10002', '长输入')
   assert.equal(added, 5)
@@ -103,6 +129,7 @@ test('连续两次无效 JSON 不提交任何部分结果', async () => {
     relatedTo: () => [],
     commit: (item) => { commits.push(item); return true },
     isActive: () => true,
+    validateCandidate: acceptCandidate,
   })
   await assert.rejects(extractor.extractFacts('private:10002', '长输入'), /JSON/)
   assert.equal(calls, 2)
@@ -139,6 +166,7 @@ test('extractLines 在独立状态适配器上跳过成功块并重试失败块'
     batchState,
     scopeOf: (chatId) => chatId,
     recoveryError: () => '',
+    validateCandidate: acceptCandidate,
     log: { info() {}, warn() {} },
   })
   const first = await extractor.extractLines('private:10002', lines)
@@ -151,7 +179,7 @@ test('extractLines 在独立状态适配器上跳过成功块并重试失败块'
   assert.equal(prompts.filter((text) => text.includes('第 0 条')).length, 1)
   assert.equal(prompts.filter((text) => text.includes('第 40 条')).length, 2)
   assert.equal(prompts.filter((text) => text.includes('第 80 条')).length, 1)
-  assert.equal(reflected, 1)
+  assert.equal(reflected, 0, '自动提炼不再顺带生成相处经验')
 })
 
 test('extractLines 跳过 bili 等无合法作用域的非聊天会话', async () => {
@@ -181,6 +209,7 @@ test('extractFacts 批量模式：addMany 抛错时不虚报 factsCommitted，�
     commit: (item, { batch }) => { batch.push({ text: item.text }); return true },
     addMany: () => { throw new Error('磁盘写入失败') },
     isActive: () => true,
+    validateCandidate: acceptCandidate,
   })
   await assert.rejects(pureAddExtractor.extractFacts('private:10002', '内容'), (error) => {
     assert.equal(error.message, '磁盘写入失败')
@@ -200,10 +229,11 @@ test('extractFacts 批量模式：addMany 抛错时不虚报 factsCommitted，�
     },
     addMany: () => { throw new Error('批量落盘异常') },
     isActive: () => true,
+    validateCandidate: acceptCandidate,
   })
   await assert.rejects(mixedExtractor.extractFacts('private:10002', '内容'), (error) => {
     assert.equal(error.message, '批量落盘异常')
-    assert.equal(error.factsCommitted, 1)
+    assert.equal(error.factsCommitted, 0, '自动提炼不再执行 update，未落盘的 add 不得计入')
     return true
   })
 })
@@ -221,6 +251,7 @@ test('extractFacts 批量模式：空白正文与局部跳过不误锁批次，�
       return { ok: false, message: '作用域不合法', added: 1, updated: 0, skipped: 1 }
     },
     isActive: () => true,
+    validateCandidate: acceptCandidate,
     log: { info() {}, warn() {}, debug() {} },
   })
   const added = await partialExtractor.extractFacts('private:10002', '内容')
@@ -235,6 +266,7 @@ test('extractFacts 批量模式：空白正文与局部跳过不误锁批次，�
     commit: (item, { batch }) => { batch.push({ text: item.text }); return true },
     addMany: () => ({ ok: false, message: '记忆模块已关闭', added: 0, updated: 0, skipped: 0 }),
     isActive: () => true,
+    validateCandidate: acceptCandidate,
   })
   await assert.rejects(closedExtractor.extractFacts('private:10002', '内容'), (error) => {
     assert.equal(error.message, '记忆模块已关闭')

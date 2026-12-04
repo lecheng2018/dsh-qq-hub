@@ -84,7 +84,7 @@ async function mkStoreWithDerivedProfile() {
     getConfig: () => ({ ownerQQ: OWNER, model: { provider: 'test', model: 'm' }, memory: { enabled: true, recallCount: 4 } }),
     log,
   })
-  for (const text of FACTS) mem.add({ text, about: OWNER, aboutName: '主人', scope: SCOPE })
+  for (const text of FACTS) mem.add({ text, about: OWNER, aboutName: '主人', scope: SCOPE, source: 'user' })
   assert.equal(await mem.buildProfile(OWNER, SCOPE), true)
   const prof = mem.profiles().find((p) => p.scope === SCOPE)
   assert.equal(prof.origin, 'derived', '前置条件：档案必须是派生档案')

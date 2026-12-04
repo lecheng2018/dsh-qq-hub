@@ -218,8 +218,9 @@ export function cutAtSentence(line, max = 120) {
 }
 
 export function memoryLine(it, now = Date.now()) {
-  const heard = it.status === 'hearsay' ? `（听${it.speaker || '别人'}说）` : ''
-  return `[${whenText(it.at, now)}] ` + (it.aboutName ? `[${it.aboutName}] ` : '') + heard + it.text
+  const guess = isUnverifiedMemory(it) ? '（未核实，尚未核验）' : ''
+  const attribution = it.status === 'hearsay' ? `（听${it.speaker || '别人'}说）` : ''
+  return `${guess}[${whenText(it.at, now)}] ` + (it.aboutName ? `[${it.aboutName}] ` : '') + attribution + it.text
 }
 
 /**
@@ -230,7 +231,7 @@ export function memoryLine(it, now = Date.now()) {
  * 浏览经历（B站/小黑盒/画画）源源不断，原来一律 return false → 记忆库只增不减。
  * 现在按清晰度分级，每天最多降一档（慢慢模糊，不是突然消失）：
  *   vivid（清晰）→ clear（清楚）→ fuzzy（模糊，正文已截断）→ trace（只剩印象）→ 遗忘
- * 主人相关的记忆（about 是主人 QQ，或 importance ≥ 0.65）永不遗忘，最差保持 clear。
+ * 主人相关的记忆（about 是主人 QQ，或 importance ≥ 0.65）永不遗忘，最差保持 clear；guess 不享受豁免。
  */
 /** 这条记忆是不是主人相关的。两边都要非空才比较——空串相比会恒等，把普通记忆误判成主人的。 */
 export function isOwnerMemory(m) {
@@ -239,17 +240,48 @@ export function isOwnerMemory(m) {
   return Boolean(a && o && a === o)
 }
 
+export function isUnverifiedMemory(m) {
+  if (!m || typeof m !== 'object') return true
+  const status = String(m.status || '').trim()
+  if (status) return status !== 'direct'
+  const source = String(m.source || '').trim()
+  return !['panel', 'user', 'manual', 'import', 'event', 'diary'].includes(source)
+}
+
+function hasRetentionFloor(m) {
+  return !isUnverifiedMemory(m) && (isOwnerMemory(m) || Number(m.importance) >= 0.65)
+}
+
+export function isProfileFact(m) {
+  return Boolean(m && typeof m === 'object' && !m.invalidAt && !isUnverifiedMemory(m))
+}
+
+export function profileSourcesTrusted(profile, items) {
+  const status = String(profile?.status || '').trim()
+  if (status && status !== 'direct') return false
+  const origin = profile?.origin
+  if (origin === 'manual' || origin === undefined || origin === null || origin === '') return true
+  if (origin !== 'derived') return false
+  if (!Array.isArray(profile.sourceFactIds) || !profile.sourceFactIds.length) return false
+  const sourceIds = profile.sourceFactIds.map((id) => String(id || '').trim())
+  if (sourceIds.some((id) => !id) || new Set(sourceIds).size !== sourceIds.length) return false
+  const trusted = new Set()
+  for (const m of items) {
+    if (String(m.scope) === String(profile.scope) && String(m.about) === String(profile.qq) && isProfileFact(m)) {
+      trusted.add(String(m.id))
+    }
+  }
+  return sourceIds.every((id) => trusted.has(id))
+}
+
 export const CLARITY_STEPS = ['vivid', 'clear', 'fuzzy', 'trace']
 
 /** 一条记忆当前该是什么清晰度（纯函数，方便测试）。 */
 export function clarityOf(m, now = Date.now()) {
   if (m.pinned) return 'vivid'
   const r = retention(m, now)
-  const own = isOwnerMemory(m) || (Number(m.importance) || 0) >= 0.65
-  // 主人的重要记忆最差保持 clear（surfcore 的 minOwnerImportance 规则）
   if (r >= 0.5) return 'vivid'
-  if (r >= 0.25) return 'clear'
-  if (own) return 'clear'
+  if (r >= 0.25 || hasRetentionFloor(m)) return 'clear'
   if (r >= 0.08) return 'fuzzy'
   return 'trace'
 }
@@ -260,9 +292,7 @@ export function shouldForget(m, now = Date.now()) {
   if (m.pinned) return false
   // 经验/洞察/你亲手加的：不自动忘
   if (m.source !== 'auto' && m.source !== 'event') return false
-  // 主人相关或明确重要的：不遗忘
-  if ((Number(m.importance) || 0) >= 0.65) return false
-  if (isOwnerMemory(m)) return false
+  if (hasRetentionFloor(m)) return false
 
   const step = clarityOf(m, now)
   if (step === 'trace') {

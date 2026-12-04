@@ -955,20 +955,31 @@ test('换头像：主人发来的图也能用，不能被「她的画作」抢�
 })
 
 test('每日整理：成功后保留共享流水且重跑不重复提炼；空间日记进了记忆库', async () => {
+  const diary = (await fake.call('/diary/run', { visibility: 'self' })).json()
+  assert.equal(diary.ok, true, diary.message)
   const { existsSync } = await import('node:fs')
   const dir = join(dataDir, 'chatlog')
   mkdirSync(dir, { recursive: true })
   const old = join(dir, '2026-01-01.jsonl')
   const memoryUser = '10000099'
-  const content = Array.from({ length: 12 }, (_, i) => JSON.stringify({ t: i, chatId: 'private:' + memoryUser, who: i % 2 ? 'bot' : 'xiaoming', text: i % 2 ? '好呀' : 'e2e整理标记：小明周末喜欢打游戏' })).join('\n') + '\n'
+  const content = Array.from({ length: 12 }, (_, i) => JSON.stringify({
+    t: i,
+    chatId: 'private:' + memoryUser,
+    who: i % 2 ? 'bot' : 'xiaoming',
+    ...(i % 2 ? {} : { uid: memoryUser }),
+    text: i % 2 ? '好呀' : '我喜欢周末打游戏（e2e整理标记）',
+  })).join('\n') + '\n'
   writeFileSync(old, content)
+  const today = new Date()
+  const key = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
+  writeFileSync(join(dir, key + '.jsonl'), '')
   const stream = fake.ctx.llm.stream
   let factCalls = 0
   fake.ctx.llm.stream = async function* (params) {
     if (params.system.includes('整理长期记忆')) {
       factCalls++
       const transcript = params.messages[0].content[0].text
-      yield { type: 'text-delta', text: JSON.stringify(transcript.includes('e2e整理标记') ? [{ text: '小明周末喜欢打游戏', about_qq: memoryUser }] : []) }
+      yield { type: 'text-delta', text: JSON.stringify(transcript.includes('e2e整理标记') ? [{ text: '我喜欢周末打游戏', evidence: '我喜欢周末打游戏（e2e整理标记）', about: 'xiaoming', about_qq: memoryUser }] : []) }
     } else if (params.system.includes('insights')) {
       yield { type: 'text-delta', text: '{"insights":[],"style":[]}' }
     } else {
@@ -980,11 +991,9 @@ test('每日整理：成功后保留共享流水且重跑不重复提炼；空�
     assert.equal(r.ok, true, r.message)
     assert.ok(factCalls > 0, '确实执行了提炼模型')
     assert.equal(readFileSync(old, 'utf8'), content, '往日的共享流水原文保留')
-    const today = new Date()
-    const key = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
     assert.equal(existsSync(join(dir, key + '.jsonl')), true, '今天的流水保留')
     const mem = (await fake.call('/memories')).json()
-    assert.ok(mem.items.some((m) => m.text === '小明周末喜欢打游戏' && m.scope === 'private:' + memoryUser), '提炼正文按私聊作用域保存')
+    assert.ok(mem.items.some((m) => m.text === '我喜欢周末打游戏' && m.scope === 'private:' + memoryUser), '提炼正文按私聊作用域保存')
     assert.ok(mem.items.some((m) => m.source === 'diary' && m.text.includes('白米饭')), '空间日记进了记忆库')
     const before = factCalls
     const repeat = (await fake.call('/memory/extract', {})).json()

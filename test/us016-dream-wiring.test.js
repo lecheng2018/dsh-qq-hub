@@ -37,8 +37,8 @@ test('真实实例梦境巩固去重：立墓碑且绝不产生多余重复副�
 
   const t1 = '主人下雨天喜欢呆在家里看书'
   const t2 = '下雨天主人最喜欢呆在家里面看书'
-  store.add({ text: t1, importance: 0.4, scope: 'private:10001', chatId: 'private:10001' })
-  store.add({ text: t2, importance: 0.9, scope: 'private:10001', chatId: 'private:10001' })
+  store.add({ text: t1, importance: 0.4, scope: 'private:10001', chatId: 'private:10001', source: 'user' })
+  store.add({ text: t2, importance: 0.9, scope: 'private:10001', chatId: 'private:10001', source: 'user' })
 
   const before = store.listFor(['private:10001'])
   assert.equal(before.length, 2, '初始应有 2 条有效事实')
@@ -63,8 +63,8 @@ test('真实实例梦境共性归纳：归纳出的经验条目成功持久化�
   const { store, dir } = realHarness()
   t.after(() => rmSync(dir, { recursive: true, force: true }))
 
-  store.add({ text: '主人在周末喜欢看科幻电影', topic: '电影', scope: 'private:10001', chatId: 'private:10001' })
-  store.add({ text: '主人平时也常看纪录片和经典电影', topic: '电影', scope: 'private:10001', chatId: 'private:10001' })
+  store.add({ text: '主人在周末喜欢看科幻电影', topic: '电影', scope: 'private:10001', chatId: 'private:10001', source: 'user' })
+  store.add({ text: '主人平时也常看纪录片和经典电影', topic: '电影', scope: 'private:10001', chatId: 'private:10001', source: 'user' })
 
   const res = await store.dreamConsolidate()
   assert.equal(res.ok, true)
@@ -86,11 +86,11 @@ test('单条墓碑写入异常不中断整体，且不删除事实', async () =>
     dsh: {}, getConfig: () => ({ memory: { enabled: true } }),
     hub: {}, log: { info: () => {}, warn: () => {} },
     isActive: () => true,
-    load: () => ({ items: [{ id: '1', text: '事实A', scope: 'global' }, { id: '2', text: '事实A。', scope: 'global' }] }),
+    load: () => ({ items: [{ id: '1', text: '事实A', scope: 'global', source: 'user' }, { id: '2', text: '事实A。', scope: 'global', source: 'user' }] }),
     save: () => {}, health: () => ({ ok: true }), relatedTo: () => [],
     add: () => ({ ok: true }), revise: () => true, supersede: () => true,
     invalidate: () => { throw new Error('磁盘只读模拟错误') },
-    listFor: () => [{ id: '1', text: '事实A', scope: 'global' }, { id: '2', text: '事实A。', scope: 'global' }],
+    listFor: () => [{ id: '1', text: '事实A', scope: 'global', source: 'user' }, { id: '2', text: '事实A。', scope: 'global', source: 'user' }],
     scopeFromChatId: (s) => s,
     insightsOf: () => [], setDerivedInsights: () => {}, styleOf: () => [], setDerivedStyle: () => {},
     personKey: (s) => s, profileOf: () => null, setDerivedProfile: () => true, profileKeyOf: (s) => s,
@@ -109,13 +109,8 @@ test('模块接口完整性：dreamConsolidate 成功暴露在 api 与 store 根
 })
 
 // ---------------------------------------------------------------------------
-// 缺陷 A 回归：梦境巩固必须由**每日整理（真实 tick 路径）**触发。
-//
-// 之前的用例全部直调 store.dreamConsolidate()，恰好绕开了断点：
-// tick() 里按 r.scopes / r.committed 推导作用域，但 consolidate() 的返回值里
-// 根本没有这两个字段（见 memory-extractor.js 的 return），于是 scopes 恒为 []，
-// `if (scopes.length) await dreamConsolidate(...)` 永远为假 —— 梦境一次都没跑过。
-// 所以这里必须走 store.tick()，只断言「真实调度链路上梦境确实执行了」。
+// 每日整理路径仍可对事实做梦境去重，但不再派生经验或写入 insights。
+// 用例通过 store.tick() 验证自动路径的边界；显式 dreamConsolidate API 保留手动归纳能力。
 // ---------------------------------------------------------------------------
 
 /** 造一个「昨天有聊天流水 + LLM 可脚本化」的真实 store，用于驱动 tick()。 */
@@ -158,37 +153,44 @@ function tickHarness(t, { facts = [], replyText = '[]' } = {}) {
   return { store, dir, logs }
 }
 
-test('缺陷 A：真实 tick 路径会执行梦境巩固（去重真的发生，不是只跑提炼）', async (t) => {
+test('每日 tick 路径可整理事实但不会自动归纳或写入 experience/insights', async (t) => {
   const { store, logs } = tickHarness(t)
+  const dreamConsolidate = store.dreamConsolidate
+  store.dreamConsolidate = async (...args) => {
+    const result = await dreamConsolidate(...args)
+    assert.equal(result.experiences.length, 0, '每日 tick 的梦境结果不得派生 experience')
+    return result
+  }
   // 预置两条近似改写的重复事实（同一作用域、同一实体槽位）
-  store.add({ text: '主人下雨天喜欢呆在家里看书', importance: 0.4, scope: 'private:10001', chatId: 'private:10001' })
-  store.add({ text: '下雨天主人最喜欢呆在家里面看书', importance: 0.9, scope: 'private:10001', chatId: 'private:10001' })
-  assert.equal(store.listFor(['private:10001']).length, 2, '前置：应有 2 条有效事实')
+  store.add({ text: '主人下雨天喜欢呆在家里看书', importance: 0.4, scope: 'private:10001', chatId: 'private:10001', source: 'user' })
+  store.add({ text: '下雨天主人最喜欢呆在家里面看书', importance: 0.9, scope: 'private:10001', chatId: 'private:10001', source: 'user' })
+  store.add({ text: '主人周末喜欢看科幻电影', topic: '电影', scope: 'private:10001', chatId: 'private:10001', source: 'user' })
+  store.add({ text: '主人平时常看经典悬疑电影', topic: '电影', scope: 'private:10001', chatId: 'private:10001', source: 'user' })
+  assert.equal(store.listFor(['private:10001']).length, 4, '前置：应有 4 条有效事实')
 
   await store.tick()
 
   // 断点 1：梦境确实被调度了
   assert.ok(
     logs.some((l) => l.includes('梦境巩固')),
-    `tick 之后必须有梦境巩固日志，实际日志：${JSON.stringify(logs)}`,
+    `tick 之后仍可执行事实去重，实际日志：${JSON.stringify(logs)}`,
   )
-  // 断点 2：事实真的收敛了（不是空转）
   const after = store.listFor(['private:10001'])
   const dup = after.filter((m) => /下雨天/.test(String(m.text || '')))
   assert.equal(dup.length, 1, `近似改写应被合并成 1 条，实际 ${dup.length} 条：${JSON.stringify(after.map((m) => m.text))}`)
-  // 红线不破：物理事实只增不改，被合并的立墓碑而不是删除
   const all = store.indexAll().docs.map((d) => d.it)
   assert.equal(all.filter((m) => /下雨天/.test(String(m.text || ''))).length, 2, '物理条目仍是 2 条（墓碑语义）')
   assert.ok(all.some((m) => m.invalidAt > 0 && m.supersededBy), '旧条目应被打上墓碑')
+  assert.equal(store.insights().some((bucket) => bucket.list?.some((item) => item.sourceFingerprint === 'dream-consolidate')), false, '每日 tick 不得保存梦境归纳经验')
 })
 
 test('缺陷 A：作用域从实际存储推导，不依赖提炼器返回值（多作用域同时覆盖）', async (t) => {
   const { store, logs } = tickHarness(t)
   // 两个作用域各有重复事实：只有「覆盖全部非空作用域」才会两边都合并
-  store.add({ text: '主人喜欢在雨天喝热咖啡', importance: 0.4, scope: 'private:10001', chatId: 'private:10001' })
-  store.add({ text: '主人喜欢在雨天喝热咖啡', importance: 0.9, scope: 'private:10001', chatId: 'private:10001' })
-  store.add({ text: '群里聊到周末去公园散步', importance: 0.4, scope: 'group:20001', chatId: 'group:20001' })
-  store.add({ text: '群里聊到周末去公园散步', importance: 0.9, scope: 'group:20001', chatId: 'group:20001' })
+  store.add({ text: '主人喜欢在雨天喝热咖啡', importance: 0.4, scope: 'private:10001', chatId: 'private:10001', source: 'user' })
+  store.add({ text: '主人喜欢在雨天喝热咖啡', importance: 0.9, scope: 'private:10001', chatId: 'private:10001', source: 'user' })
+  store.add({ text: '群里聊到周末去公园散步', importance: 0.4, scope: 'group:20001', chatId: 'group:20001', source: 'user' })
+  store.add({ text: '群里聊到周末去公园散步', importance: 0.9, scope: 'group:20001', chatId: 'group:20001', source: 'user' })
 
   await store.tick()
 

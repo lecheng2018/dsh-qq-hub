@@ -41,10 +41,11 @@ test('配置默认值与夹值', async () => {
   assert.match(CFG, /hintCount: 8/, '默认值写在 config-defaults.js 里，面板能看到')
 })
 
-test('提炼提示词：知识要记、要说清是谁说的、不要字段标签', () => {
-  assert.match(EXTRACTOR, /从看过的内容里学到的可复用知识/, '学到的知识要记')
-  assert.match(EXTRACTOR, /不记「今天看了什么」这种浏览流水/, '浏览流水不记')
-  assert.match(EXTRACTOR, /要说清是谁说的、关于谁/, '记住是谁说的')
+test('提炼提示词：只记本人原话、必须给 evidence、不要字段标签', () => {
+  assert.match(EXTRACTOR, /当前说话人本人\*\*明确表达的稳定事实/, '只记本人自述')
+  assert.match(EXTRACTOR, /每条必须给出 evidence/, '必须逐字引用原话')
+  assert.match(EXTRACTOR, /不自动记录：第三方传闻/, '第三方传闻不记')
+  assert.match(EXTRACTOR, /不要字段标签/, '不要字段标签')
   assert.doesNotMatch(EXTRACTOR, /每条记忆必须写成一行，格式固定/, '不许再教它按字段格式写记忆')
   assert.doesNotMatch(EXTRACTOR, /对象\.方面：gist=/, '不许把 gist/detail/why 当正例')
 })

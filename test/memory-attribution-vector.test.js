@@ -107,7 +107,7 @@ test('去重合并：传闻并入非 direct 条目时传递归因，但不反向
   assert.equal(merged.speaker, '小红')
 
   // 已确认的 direct 记忆不应被 guess / hearsay 反向降级
-  store.add({ text: '小红喜欢喝奶茶', about: '10003', scope: 'private:10001' }) // direct
+  store.add({ text: '小红喜欢喝奶茶', about: '10003', scope: 'private:10001', source: 'user' }) // direct
   const r2 = store.add({ text: '小红喜欢喝奶茶', about: '10003', scope: 'private:10001', speaker: '路人', status: 'hearsay' })
   assert.ok(r2.updated)
   const mergedDirect = store.listFor(['private:10001']).find((x) => x.id === r2.updated)
@@ -118,7 +118,7 @@ test('去重合并：传闻并入非 direct 条目时传递归因，但不反向
 test('recallHint：面板 hintCount 生效（旧版读 cfg.memory 恒默认）', () => {
   const { store, cfg } = makeStore()
   for (const t of ['猫喜欢睡觉', '猫爱吃鱼', '猫经常爬树', '猫讨厌洗澡']) {
-    store.add({ text: t, scope: 'private:10001', importance: 0.6 })
+    store.add({ text: t, scope: 'private:10001', importance: 0.6, source: 'user' })
   }
   const chat = { kind: 'private', userId: '10001', chatId: 'private:10001' }
   cfg.memory.hintCount = 1

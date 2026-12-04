@@ -84,8 +84,8 @@ test('mergeEnrich：群作用域代表条的 importance 仍受 ≤0.6 钳制（M
 test('C5：dreamConsolidate 合并后调用 mergeEnrich 落代表条增补', async () => {
   const enrichedCalls = []
   const rows = [
-    { id: 'a1', text: '主人在群里说过猫喜欢纸箱', scope: 'group:777', at: Date.now() - 86400000, importance: 0.5, tags: ['猫'], entity: '猫', kind: 'fact' },
-    { id: 'a2', text: '主人在群里说过猫喜欢纸箱', scope: 'group:777', at: Date.now(), importance: 0.5, tags: ['纸箱'], evidence: '12月补充', entity: '猫', kind: 'fact' },
+    { id: 'a1', text: '主人在群里说过猫喜欢纸箱', scope: 'group:777', at: Date.now() - 86400000, importance: 0.5, tags: ['猫'], entity: '猫', kind: 'fact', source: 'user' },
+    { id: 'a2', text: '主人在群里说过猫喜欢纸箱', scope: 'group:777', at: Date.now(), importance: 0.5, tags: ['纸箱'], evidence: '12月补充', entity: '猫', kind: 'fact', source: 'user' },
   ]
   const learning = createMemoryLearning({
     dsh: { get: () => null, llm: { async *stream() { yield { type: 'text-delta', text: '[]' } } } },
@@ -153,8 +153,8 @@ test('C5 整改：真实档案链路——梦境合并的 mergedFrom/mergedCount
   // 存量重复数据形态（当年去重未生效留下的档案）：两条同文本不同 id 直接进档案——
   // 走 add() 会被就地合并，构造不出梦境合并的输入，只有档案重载才有共存态。
   const entries = [
-    { id: 'x1', kind: 'fact', text: '主人3月3日去了紫蓬山徒步', scope: `private:${OWNER}`, about: OWNER, evidence: '3月3日私聊', importance: 0.6, at: Date.now() - 86400000, source: 'tool' },
-    { id: 'x2', kind: 'fact', text: '主人3月3日去了紫蓬山徒步', scope: `private:${OWNER}`, about: OWNER, evidence: '3月4日补充', importance: 0.55, at: Date.now(), source: 'tool' },
+    { id: 'x1', kind: 'fact', text: '主人3月3日去了紫蓬山徒步', scope: `private:${OWNER}`, about: OWNER, evidence: '3月3日私聊', importance: 0.6, at: Date.now() - 86400000, source: 'user' },
+    { id: 'x2', kind: 'fact', text: '主人3月3日去了紫蓬山徒步', scope: `private:${OWNER}`, about: OWNER, evidence: '3月4日补充', importance: 0.55, at: Date.now(), source: 'user' },
   ]
   const memDir = join(dataRoot, 'memory', 'private', OWNER)
   mkdirSync(memDir, { recursive: true })

@@ -78,9 +78,9 @@ test('recallFused：RRF 真双通道叠加 + minCos 过滤低分噪声 + 向量�
 
   const chat = { kind: 'private', userId: '10002', chatId: 'private:10002' }
   const idBm25 = store.add({ text: '纯字面咖啡咖啡咖啡最爱', about: '10003', scope: 'private:10002', importance: 0.7 }).id
-  const idDual = store.add({ text: '双通道咖啡香醇', about: '10003', scope: 'private:10002', importance: 0.6 }).id
-  const idVec = store.add({ text: '拿铁拉花教程', about: '10003', scope: 'private:10002', importance: 0.6 }).id
-  const idNoise = store.add({ text: '无关拖拉机修理', about: '10003', scope: 'private:10002', importance: 0.6 }).id
+  const idDual = store.add({ text: '双通道咖啡香醇', about: '10003', scope: 'private:10002', importance: 0.6, source: 'user' }).id
+  const idVec = store.add({ text: '拿铁拉花教程', about: '10003', scope: 'private:10002', importance: 0.6, source: 'user' }).id
+  const idNoise = store.add({ text: '无关拖拉机修理', about: '10003', scope: 'private:10002', importance: 0.6, source: 'user' }).id
   await store.vectorBackfill(store.list(''))
 
   const hits = await store.recallFused('喝咖啡', { chat, limit: 4, where: 'private:10002' })
@@ -140,10 +140,10 @@ test('recallFused + rerank：送入完整 rerankTopN 候选池并在 rerank 后�
   t.after(() => store.dispose())
 
   const chat = { kind: 'private', userId: '10002', chatId: 'private:10002' }
-  store.add({ text: '周一清晨去公园慢跑五公里', about: '10003', scope: 'private:10002' })
-  store.add({ text: '周二超市买了新鲜草莓蓝莓', about: '10003', scope: 'private:10002' })
-  store.add({ text: '周三找师傅清洗客厅空调滤网', about: '10003', scope: 'private:10002' })
-  store.add({ text: '目标第四条藏在后面计划学钢琴', about: '10003', scope: 'private:10002' })
+  store.add({ text: '周一清晨去公园慢跑五公里', about: '10003', scope: 'private:10002', source: 'user' })
+  store.add({ text: '周二超市买了新鲜草莓蓝莓', about: '10003', scope: 'private:10002', source: 'user' })
+  store.add({ text: '周三找师傅清洗客厅空调滤网', about: '10003', scope: 'private:10002', source: 'user' })
+  store.add({ text: '目标第四条藏在后面计划学钢琴', about: '10003', scope: 'private:10002', source: 'user' })
   await store.vectorBackfill(store.list(''))
 
   // limit=2，但 rerankTopN=10：精排应看到全部 4 条（不是先截成 2 条），并筛出高分的目标第四条且踢掉 0.01 噪声
@@ -187,7 +187,7 @@ test('分聊天人设隔离：私聊默认人设与群聊默认人设的经验/�
 
   // 人物小档案按作用域解析人设落款
   for (const text of ['主人喜欢猫', '主人住杭州', '主人爱喝茶']) {
-    store.add({ text, about: '10001', aboutName: '主人', scope: 'private:10001' })
+    store.add({ text, about: '10001', aboutName: '主人', scope: 'private:10001', source: 'user' })
   }
   assert.equal(await store.buildProfile('10001', 'private:10001'), true)
   const prof = store.profileOf('10001', 'private:10001')
@@ -205,12 +205,12 @@ test('人物小档案：纯新增 append-stale 保持降级可读，破坏性删
 
   const ids = []
   for (const text of ['小李喜欢打羽毛球', '小李在上海工作', '小李不吃香菜']) {
-    ids.push(store.add({ text, about: '10002', aboutName: '小李', scope: 'private:10002' }).id)
+    ids.push(store.add({ text, about: '10002', aboutName: '小李', scope: 'private:10002', source: 'user' }).id)
   }
   assert.equal(await store.buildProfile('10002', 'private:10002'), true)
 
   // 纯新增一条记忆：档案标 stale+staleReason:'append'，待整理刷新，但期间仍可读不失明
-  store.add({ text: '小李买了一把新球拍', about: '10002', aboutName: '小李', scope: 'private:10002' })
+  store.add({ text: '小李买了一把新球拍', about: '10002', aboutName: '小李', scope: 'private:10002', source: 'user' })
   const rawAfterAdd = store.profiles().find((p) => p.qq === '10002')
   assert.equal(rawAfterAdd.stale, true)
   assert.equal(rawAfterAdd.staleReason, 'append')
@@ -234,9 +234,9 @@ test('梦境巩固：传递真实 at 与 pinned，同重要度冲突按时间新
   t.after(() => store.dispose())
 
   // 两条同重要度、极性相反的事实：先加旧的，延迟确保 at 更晚再加新的
-  const oldAdd = store.add({ text: '小明喜欢吃辣', about: '10002', aboutName: '小明', scope: 'private:10002', importance: 0.6 })
+  const oldAdd = store.add({ text: '小明喜欢吃辣', about: '10002', aboutName: '小明', scope: 'private:10002', importance: 0.6, source: 'user' })
   await new Promise((r) => setTimeout(r, 15))
-  const newAdd = store.add({ text: '小明不喜欢吃辣', about: '10002', aboutName: '小明', scope: 'private:10002', importance: 0.6 })
+  const newAdd = store.add({ text: '小明不喜欢吃辣', about: '10002', aboutName: '小明', scope: 'private:10002', importance: 0.6, source: 'user' })
 
   const res = await store.dreamConsolidate()
   assert.equal(res.ok, true)
@@ -245,7 +245,7 @@ test('梦境巩固：传递真实 at 与 pinned，同重要度冲突按时间新
   assert.ok(!live.some((m) => m.id === oldAdd.id), '较旧的冲突事实应被立墓碑')
 
   // pinned（落盘后为数字 1）：即便更旧，也不能被梦境证伪
-  const pinnedAdd = store.add({ text: '小红喜欢喝咖啡', about: '10003', aboutName: '小红', scope: 'private:10003', importance: 0.6, pinned: true })
+  const pinnedAdd = store.add({ text: '小红喜欢喝咖啡', about: '10003', aboutName: '小红', scope: 'private:10003', importance: 0.6, pinned: true, source: 'user' })
   await new Promise((r) => setTimeout(r, 15))
   store.add({ text: '小红不喜欢喝咖啡', about: '10003', aboutName: '小红', scope: 'private:10003', importance: 0.6 })
   await store.dreamConsolidate()
@@ -263,10 +263,10 @@ test('biliLike 去重收紧只针对涉 B 站条目，不再误伤同作用域�
   t.after(() => store.dispose())
 
   // 先放一条带 B站 标签的记忆
-  store.add({ text: 'B站教程讲Docker部署要点', tags: ['B站'], scope: 'private:10001' })
+  store.add({ text: 'B站教程讲Docker部署要点', tags: ['B站'], scope: 'private:10001', source: 'user' })
   // 再放两条相似度在 [0.5, 0.6) 之间的普通非 B 站记忆（不应被压成一条）
-  const r1 = store.add({ text: '周末去西湖边散步喝龙井茶', scope: 'private:10001' })
-  const r2 = store.add({ text: '周末去西湖边散步拍照看日落', scope: 'private:10001' })
+  const r1 = store.add({ text: '周末去西湖边散步喝龙井茶', scope: 'private:10001', source: 'user' })
+  const r2 = store.add({ text: '周末去西湖边散步拍照看日落', scope: 'private:10001', source: 'user' })
   assert.ok(r1.id && r2.id && r1.id !== r2.id, '同作用域存在 B站 记忆不应误把普通记忆去重阈值降到 0.5')
 })
 
@@ -307,7 +307,7 @@ test('recallFused + rerank：单向量候选也受 minScore 过滤，并支持�
   t.after(() => store.dispose())
 
   const chat = { kind: 'private', userId: '10002', chatId: 'private:10002' }
-  store.add({ text: '唯一一条擦线向量记忆', about: '10003', scope: 'private:10002' })
+  store.add({ text: '唯一一条擦线向量记忆', about: '10003', scope: 'private:10002', source: 'user' })
   await store.vectorBackfill(store.list(''))
 
   // 默认阈值 0.05：仅 1 条向量候选且 rerankScore=0.01 时也应被剔除，recallLog 命中为空且不计 hits
@@ -331,8 +331,8 @@ test('biliLike 去重兼容字符串格式 tags', async (t) => {
   })
   t.after(() => store.dispose())
 
-  const first = store.add({ text: '周末一起去看新番电影吧很开心', tags: 'B站,日常', scope: 'private:10001' })
-  const second = store.add({ text: '周末一起去看新番电影吧还行', scope: 'private:10001' })
+  const first = store.add({ text: '周末一起去看新番电影吧很开心', tags: 'B站,日常', scope: 'private:10001', source: 'user' })
+  const second = store.add({ text: '周末一起去看新番电影吧还行', scope: 'private:10001', source: 'user' })
   assert.equal(second.updated, first.id, '字符串格式 tags 含 B站 时也应触发 0.5 去重合并')
 })
 
@@ -374,7 +374,7 @@ test('recallFused + rerank：空白/布尔无效 rerankMinScore 回落默认阈�
   t.after(() => store.dispose())
 
   const chat = { kind: 'private', userId: '10002', chatId: 'private:10002' }
-  store.add({ text: '阈值回落验证条目', about: '10003', scope: 'private:10002' })
+  store.add({ text: '阈值回落验证条目', about: '10003', scope: 'private:10002', source: 'user' })
   await store.vectorBackfill(store.list(''))
 
   // 空白配置与空串参数都应回落到默认 0.05，过滤 0.01
@@ -394,12 +394,12 @@ test('biliLike 去重与 tags 归一化：支持长串、顿号分隔、非字�
   const store1 = createMemoryStore({ dsh: {}, getConfig: cfg, log: { info() {}, warn() {} } })
 
   // 超 5 字字符串与顿号：归一化为数组后保留 B站 标签且不截断丢字
-  const a = store1.add({ text: '晚上在家一起看电影纪录片真好看', tags: '美食,日常,B站', scope: 'private:10001' })
-  const aDup = store1.add({ text: '晚上在家一起看电影纪录片一般', scope: 'private:10001' })
+  const a = store1.add({ text: '晚上在家一起看电影纪录片真好看', tags: '美食,日常,B站', scope: 'private:10001', source: 'user' })
+  const aDup = store1.add({ text: '晚上在家一起看电影纪录片一般', scope: 'private:10001', source: 'user' })
   assert.equal(aDup.updated, a.id, '长字符串 tags 里的 B站 不应被 slice(0,5) 截断')
 
-  const b = store1.add({ text: '周末去公园划船喝奶茶晒太阳聊天', tags: 'B站、随记', scope: 'private:10002' })
-  const bDup = store1.add({ text: '周末去公园划船喝奶茶晒太阳吹风', scope: 'private:10002' })
+  const b = store1.add({ text: '周末去公园划船喝奶茶晒太阳聊天', tags: 'B站、随记', scope: 'private:10002', source: 'user' })
+  const bDup = store1.add({ text: '周末去公园划船喝奶茶晒太阳吹风', scope: 'private:10002', source: 'user' })
   assert.equal(bDup.updated, b.id, '顿号分隔的 B站 标签也应触发 0.5 去重')
 
   // 非数组非字符串 tags 不抛 TypeError
@@ -426,7 +426,7 @@ test('load() 返回的对象改动不会污染内存快照（运行状态字段�
     dsh: {}, getConfig: () => ({ ownerQQ: '10001', memory: { enabled: true, recallCount: 4 } }), log: { info() {}, warn() {} },
   })
   t.after(() => store.dispose())
-  store.add({ text: '小林喜欢喝乌龙茶', about: '10002', aboutName: '小林', scope: 'private:10002' })
+  store.add({ text: '小林喜欢喝乌龙茶', about: '10002', aboutName: '小林', scope: 'private:10002', source: 'user' })
   store.setDerivedInsights('qq:10002', [{ id: 'a', text: '慢慢聊', at: Date.now() }], '小林', { sourceFingerprint: 'f' }) /* pii-scan:ignore */
 
   // 通过只读接口拿到内部状态后改它，不能让下一次读取看到脏数据

@@ -37,7 +37,7 @@ test('记忆去噪：同 sessionId 连续轮次不重复注入同一条记忆，
   const { store, cleanup } = makeMemStore()
   try {
     const chat = { kind: 'private', userId: '10000001', chatId: 'private:10000001' }
-    store.add({ text: '主人非常反感聊天时频繁发白眼表情', about: '10000001', importance: 0.95, scope: 'private:10000001' })
+    store.add({ text: '主人非常反感聊天时频繁发白眼表情', about: '10000001', importance: 0.95, source: 'user', scope: 'private:10000001' })
 
     const h1 = store.recallHint(chat, '白眼表情', '', { sessionId: 'sess-1' })
     assert.match(h1, /你记得这些事：\n/, '使用精简记忆头，不再每轮复读 40 字套话')
@@ -63,7 +63,7 @@ test('记忆去噪：冷却窗口过完后（8 轮后），同会话再次聊到
   const { store, cleanup } = makeMemStore()
   try {
     const chat = { kind: 'private', userId: '10000001', chatId: 'private:10000001' }
-    store.add({ text: '主人的猫叫年糕', about: '10000001', importance: 0.9, scope: 'private:10000001' })
+    store.add({ text: '主人的猫叫年糕', about: '10000001', importance: 0.9, source: 'user', scope: 'private:10000001' })
 
     assert.match(store.recallHint(chat, '年糕', '', { sessionId: 'sess-cool' }), /年糕/)
     for (let i = 0; i < 7; i += 1) {
