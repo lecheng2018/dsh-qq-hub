@@ -385,24 +385,31 @@ test('静态守卫：所有回合失败出口都必须有回执（超时 / 413 /
   const NOTIFIERS = /handleTurnFailure|handleTurnTimeout|handleOversizedTurn/
   const CANCEL_GUARD = /name === 'AbortError'|kind === 'cancelled'/
 
-  // ① 装配根：原有的失败出口扫描（正则与窗口都没改）
-  // 只找「回合执行」范围内的失败抛出点（turn.chatKey 存在 = 这一轮属于某个聊天）
+  // ① 装配根中直接抛出的执行失败必须在本地通知；显式转交给上层回合失败 handler 的 rethrow 单独核验。
   const throwIdx = []
   lines.forEach((line, i) => {
     if (/^\s*throw\s+(error|new Error\(`(DSH )?回合|new Error\(`主动回合)/.test(line)) throwIdx.push(i)
   })
   assert.ok(throwIdx.length >= 3, `至少应有 3 个失败出口，实际找到 ${throwIdx.length} 个（守卫本身要能工作）`)
 
+  const isForwardedRethrow = (index) => {
+    const previous = lines.slice(Math.max(0, index - 10), index).join('\n')
+    return /catch \(error\)/.test(previous) && /settleImageReservation\(reservation, false\)/.test(previous)
+  }
   const missing = []
   for (const i of throwIdx) {
-    // 往前看 12 行（覆盖整个 catch 块直到 throw），必须出现任一通知器
-    const window = lines.slice(Math.max(0, i - 12), i + 1).join('\n')
-    if (NOTIFIERS.test(window)) continue
-    // 取消不是故障：窗口里真的写着取消判定才放行
-    if (CANCEL_GUARD.test(window)) continue
+    const window = lines.slice(Math.max(0, i - 24), i + 1).join('\n')
+    if (NOTIFIERS.test(window) || CANCEL_GUARD.test(window) || isForwardedRethrow(i)) continue
     missing.push(`${i + 1}: ${lines[i].trim()}`)
   }
-  assert.deepEqual(missing, [], `这些失败出口没有通知用户（会静默）：\n${missing.join('\n')}`)
+  // Admission failures are released then rethrown into execute's notification catch.
+  assert.match(src, /const admitContent = async[\s\S]{0,1800}catch \(error\) \{[\s\S]{0,160}throw error/)
+  assert.match(src, /const admitted = await admitContent\(content,/)
+  assert.match(src, /else handleTurnFailure\(turn\.chatKey, error\.cause \?\? error\)/, 'execute 外层 catch 必须通知未分类失败')
+  // A steer admission failure is re-offered as a fresh inbound turn by inbound-router.
+  const routerSrc = readFileSync(new URL('../src/host/core/inbound-router.js', import.meta.url), 'utf8')
+  assert.match(routerSrc, /controller\.steer\(running, inbound\)\.catch\([\s\S]{0,260}controller\.offer\(inbound\)/)
+  assert.deepEqual(missing, [], `这些失败出口没有本地通知或明确转交路径：\n${missing.join('\n')}`)
 
   // ② 执行器：每个失败出口都带分类字段，调用点才有的可判
   const runnerSrc = readFileSync(new URL('../src/chat/dsh-turn-runner.js', import.meta.url), 'utf8')

@@ -23,7 +23,7 @@ export function createLookupTurns() {
     if (!sessionId || !chatId) return null
     close(sessions.get(sessionId))
     close(chats.get(chatId))
-    const record = { sessionId, chatId, turnId, dshTurn: null, ended: false, lastText: '', sources: [], queries: new Set() }
+    const record = { sessionId, chatId, turnId, dshTurn: null, ended: false, lastText: '', committedTexts: [], lastStepHasToolCall: false, sources: [], queries: new Set() }
     sessions.set(sessionId, record)
     chats.set(chatId, record)
     refresh(record)
@@ -38,14 +38,25 @@ export function createLookupTurns() {
       if (record.ended) return
       if (data.turn != null && record.dshTurn != null && record.dshTurn !== data.turn) {
         if (typeof data.turn === 'number' && typeof record.dshTurn === 'number' && data.turn < record.dshTurn) return
+        if (record.lastText) record.committedTexts.push(record.lastText)
         record.lastText = ''
+        record.lastStepHasToolCall = false
       }
       if (data.turn != null) record.dshTurn = data.turn
+      record.lastStepHasToolCall = false
       refresh(record)
       return
     }
     if (record.dshTurn != null && data.turn != null && data.turn !== record.dshTurn) return
-    if (event.type === 'assistant/message' && !data.interrupted && !record.ended) {
+    if (event.type === 'tool/call') {
+      record.lastStepHasToolCall = true
+    } else if (event.type === 'user/message') {
+      if (data.source?.kind !== 'runtime-context' && record.lastText && !record.lastStepHasToolCall) {
+        record.committedTexts.push(record.lastText)
+        record.lastText = ''
+        record.lastStepHasToolCall = false
+      }
+    } else if (event.type === 'assistant/message' && !data.interrupted && !record.ended) {
       record.dshTurn ??= data.turn
       const parts = Array.isArray(data.message?.content) ? data.message.content : []
       const text = parts.filter((part) => part?.type === 'text').map((part) => part.text).join('').trim()
@@ -76,10 +87,12 @@ export function createLookupTurns() {
     take: (info, text) => {
       const record = forDelivery(info)
       if (!record?.ended) return null
-      // 旧 prompt 未传 QQ turnId。核对 DSH 的末步正文（steer 会在前面拼接旧段），
-      // 同一聊天的旁路消息或另一轮的迟到投递均不能拿走这份证据。
-      const body = String(text || '').trimEnd()
-      if (record.turnId == null && body !== record.lastText && !body.endsWith(`|||${record.lastText}`) && !body.endsWith(`\n${record.lastText}`)) return null
+      // 旧 prompt 未传 QQ turnId。只接受由本轮实际 DSH step 原样组成的投递正文。
+      // 不用后缀/包含匹配，避免旁路改写文本消费本轮证据。
+      const body = String(text || '').trim()
+      const steps = [...record.committedTexts, record.lastText].filter(Boolean)
+      const exactBodies = [steps.join('|||'), steps.join('\n'), record.lastText].filter(Boolean)
+      if (record.turnId == null && !exactBodies.includes(body)) return null
       close(record)
       return record
     },

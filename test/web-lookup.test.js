@@ -640,9 +640,16 @@ test('回合证据按 session/chat 隔离，忽略旧 turn 事件，reply 仅消
   turns.observe({ id: 's1' }, { type: 'turn/end', data: { turn: 8, reason: { kind: 'completed' } } })
   assert.equal(turns.take({ chatId: 'group:2', turnId: 'hub-1' }, 'answer'), null, '不同 chat 不可消费')
   assert.equal(turns.take({ chatId: 'group:1', turnId: 'hub-2' }, 'answer'), null, '错的调度器 turn ID 不可消费')
-  assert.equal(turns.take({ chatId: 'group:1', turnId: 'hub-1' }, 'a paraphrase ending in answer'), null, '无 turnId 旧宿主的正文匹配须精确')
-  assert.equal(turns.take({ chatId: 'group:1', turnId: 'hub-1' }, 'answer').lastText, 'answer')
+  assert.equal(turns.take({ chatId: 'group:1', turnId: 'hub-1' }, 'paraphrase'), record, '带调度器 turn ID 时由身份精确关联，不依赖正文形状')
   assert.equal(turns.take({ chatId: 'group:1', turnId: 'hub-1' }, 'answer'), null, '同一来源不能重复消费')
+
+  const legacy = turns.begin('s2', 'group:2')
+  legacy.queries.add('legacy')
+  turns.observe({ id: 's2' }, { type: 'turn/start', data: { turn: 3 } })
+  turns.observe({ id: 's2' }, { type: 'assistant/message', data: { turn: 3, message: { content: [{ type: 'text', text: 'answer' }] } } })
+  turns.observe({ id: 's2' }, { type: 'turn/end', data: { turn: 3, reason: { kind: 'completed' } } })
+  assert.equal(turns.take({ chatId: 'group:2' }, 'a paraphrase ending in answer'), null, '旧宿主无 turn ID 时必须正文全等')
+  assert.equal(turns.take({ chatId: 'group:2' }, 'answer'), legacy)
   turns.dispose()
 })
 
@@ -663,15 +670,18 @@ test('同一 QQ 回合内的 DSH 子轮次保留限额和已收集来源', () =>
   turns.dispose()
 })
 
-test('旧宿主同群回合串行时，根据最终正文匹配后消费', () => {
+test('旧宿主同群回合串行时，只接受实际 DSH 子轮正文的精确拼接', () => {
   const turns = createLookupTurns()
   const record = turns.begin('s1', 'group:1')
   record.queries.add('first')
   turns.observe({ id: 's1' }, { type: 'turn/start', data: { turn: 8 } })
-  turns.observe({ id: 's1' }, { type: 'assistant/message', data: { turn: 8, message: { content: [{ type: 'text', text: 'answer' }] } } })
-  turns.observe({ id: 's1' }, { type: 'turn/end', data: { turn: 8, reason: { kind: 'completed' } } })
+  turns.observe({ id: 's1' }, { type: 'assistant/message', data: { turn: 8, message: { content: [{ type: 'text', text: 'first step' }] } } })
+  turns.observe({ id: 's1' }, { type: 'turn/start', data: { turn: 9 } })
+  turns.observe({ id: 's1' }, { type: 'assistant/message', data: { turn: 9, message: { content: [{ type: 'text', text: 'answer' }] } } })
+  turns.observe({ id: 's1' }, { type: 'turn/end', data: { turn: 9, reason: { kind: 'completed' } } })
   assert.equal(turns.take({ chatId: 'group:1' }, 'unrelated text'), null)
-  assert.equal(turns.take({ chatId: 'group:1' }, 'steered text|||answer').lastText, 'answer')
+  assert.equal(turns.take({ chatId: 'group:1' }, 'steered text|||answer'), null, '旁路插入的正文不能消费来源')
+  assert.equal(turns.take({ chatId: 'group:1' }, 'first step|||answer'), record)
   turns.dispose()
 })
 

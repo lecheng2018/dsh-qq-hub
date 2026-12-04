@@ -51,7 +51,7 @@ test('辅助视觉只把 maxImages 内实际描述的图片标记为已消费', 
     nickname: '甲', hint: '', cfg: { ...config(), visionHelper: { ...config().visionHelper, maxImages: 1 } },
     onImageAdmission: (event) => { if (event.consumed) consumed.push(event.source.url) },
   })
-  assert.deepEqual(consumed, ['base64://first'])
+  assert.deepEqual(consumed, [first.url], '回调里的 source 必须是登记前的原始图片块')
 })
 
 test('未配置辅助模型时明确说明看不到，视觉开启时保留附件登记路径', async () => {

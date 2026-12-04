@@ -18,6 +18,7 @@ const ROOT = join(import.meta.dirname, '..')
 
 function loadModule({ cfg, web, calls }) {
   const tools = []
+  const events = []
   const api = {
     id: 'web-lookup',
     core: {
@@ -30,6 +31,8 @@ function loadModule({ cfg, web, calls }) {
     tool: (fn) => tools.push(fn),
     rule: () => noop,
     context: () => noop,
+    on: (name, fn) => { events.push([name, fn]); return noop },
+    onDispose: noop,
     lazy: () => ({ addEvent: noop }),
     use: () => null,
   }
@@ -37,6 +40,9 @@ function loadModule({ cfg, web, calls }) {
   const chat = { chatId: 'group:777', kind: 'group', groupId: '777', userId: '', nickname: '' }
   const list = tools.map((fn) => fn({ chat, level: 'group', sessionId: 's-inj' }))
   const tool = list.find((t) => t?.name === LOOKUP_TOOL)
+  for (const [eventName, fn] of events) {
+    if (eventName === 'prompt') fn([], { chat, sessionId: 's-inj', turnId: 'test-turn' })
+  }
   return { tool, toolNames: list.filter(Boolean).map((t) => t.name) }
 }
 
