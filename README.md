@@ -9,7 +9,7 @@
 
 插件以一个独立的 QQ 小号「住」在 QQ 里：经由 OneBot v11 网关（SnowLuma / NapCat / LLOneBot / Lagrange 等）收发消息，支持看图听语音、按会话隔离的 Markdown 长期记忆、主动生活流、按需安装的扩展模块，以及桌面与手机自适应的网页管理面板。支持 **fnOS NAS、Windows、Linux 与 Docker** 部署。
 
-> **当前版本：v1.5.3** · 完整版本历史与跨版本升级须知请见 [CHANGELOG.md](CHANGELOG.md)。
+> **当前版本：v1.5.4** · 完整版本历史与跨版本升级须知请见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 
