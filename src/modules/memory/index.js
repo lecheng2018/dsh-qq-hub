@@ -4,7 +4,7 @@
 
 import { createMemoryStore, memoryLine } from '../../features/memory.js'
 import { createMemoryBus } from '../../features/memory-bus.js'
-import { validateAutomaticMemoryCandidate } from '../../features/memory-quality.js'
+import { validateExplicitMemoryRequest } from '../../features/memory-explicit.js'
 import { currentPersonaText, personaIdFor } from '../../persona/personas.js'
 import { defineTool, str } from '../../tools/tools.js'
 
@@ -104,37 +104,44 @@ export default {
       return [
         defineTool({
           name: 'remember',
-          description: '记录本轮用户明确说出的稳定事实（长期偏好、禁忌、关系或约定）。必须引用本轮原话作为 evidence；日常琐事、猜测、第三方传闻和无法确认来源的内容不要记录。重要度由系统决定。',
+          description: '记录本轮用户本人明确说出的稳定事实，支持“帮我记住”等请求。只保存原话支持的事实，不记录猜测、第三方传闻或短期状态；失败必须告知未保存，不得承诺记下了。',
           properties: {
-            text: str('根据原话概括的一条稳定事实，主语写清楚'),
-            evidence: str('支持这条事实的本轮用户原话，必须逐字引用'),
+            text: str('根据原话概括的一条稳定事实，主语写清楚，不能增加事实'),
+            evidence: str('可选的本轮原话提示；系统仍独立核验真实输入，不采信编造引文'),
           },
-          required: ['text', 'evidence'],
-          execute: async ({ text, evidence }) => {
+          required: ['text'],
+          execute: async ({ text }) => {
+            const receipt = { sessionId, chatId: current, text }
+            api.emit?.('memory/write-start', receipt)
+            const finish = (result) => receipt.finish ? receipt.finish(result) : result
+            const refuse = (message) => finish({ ok: false, message: `${message}；请明确告知未保存，不要说“记下了”` })
             const input = String(api.core?.hub?.lastTextOf?.(sessionId) || '')
             const turnSpeakers = chat.kind === 'private' ? [String(chat.userId || '')] : [...new Set((api.core?.hub?.speakersOf?.(sessionId) || []).map(String).filter(Boolean))]
-            if (turnSpeakers.length !== 1 || !turnSpeakers[0]) return { ok: false, message: '本轮有多位发言者或无法确认发言者，未保存' }
-            const uid = turnSpeakers[0]
-            const ownerQQ = String(api.config()?.ownerQQ || '')
-            const ownerName = String(api.config()?.ownerName || '主人')
-            const aboutName = uid === ownerQQ ? ownerName : uid
-            const subjectName = chat.kind === 'private' ? aboutName : uid
-            const speaker = `${uid}(${uid})`
-            const candidate = { text, evidence, about: subjectName, about_qq: uid }
-            const validation = validateAutomaticMemoryCandidate(candidate, `${speaker}：${input}`, api.config())
-            if (!validation.ok) return { ok: false, message: '这条记忆没有通过原话/稳定性核验，未保存' }
+            const botQQ = String(api.config().botQQ || '')
+            const speakers = turnSpeakers.filter((uid) => uid && uid !== botQQ)
+            if (speakers.length !== 1 || !input) return refuse('本轮有多位发言者或无法确认原话与发言者，未保存')
+            const uid = speakers[0]
+            const config = api.config()
+            const validation = validateExplicitMemoryRequest({ text, transcript: input, config, speakerId: uid })
+            if (!validation.ok) return refuse('这条记忆没有通过原话/稳定性核验，未保存')
             const activeMem = api.use('memory')?.store || globalThis.qqHub?.modules?.use('memory')?.store || memory
-            return activeMem.add({
-              text: String(text).trim(),
-              aboutName: candidate.about,
-              about: uid,
-              evidence: validation.evidence,
-              importance: /必须|过敏|严重|禁忌|约定|答应过|请记得|长期|allergic|must|never|promise|remember/i.test(validation.evidence) ? 0.65 : 0.5,
-              source: 'tool',
-              status: 'direct',
-              chatId: current,
-              scope: activeMem.scopeOfChat(chat),
-            })
+            try {
+              const result = await activeMem.add({
+                text: validation.text,
+                aboutName: uid === String(config.ownerQQ || '') ? String(config.ownerName || '主人') : uid,
+                about: uid,
+                evidence: validation.evidence,
+                importance: /必须|过敏|严重|禁忌|约定|答应过|请记得|长期|allergic|must|never|promise|remember/i.test(validation.evidence) ? 0.65 : 0.5,
+                source: 'tool',
+                status: 'direct',
+                chatId: current,
+                scope: activeMem.scopeOfChat(chat),
+              })
+              if (!result || result.ok !== true || (!result.id && !result.updated)) return refuse(result?.message || '记忆库未确认保存结果，未保存')
+              return finish(result)
+            } catch (error) {
+              return refuse(`记忆写入失败：${error?.message || error}`)
+            }
           },
         }),
         defineTool({
