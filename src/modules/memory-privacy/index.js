@@ -14,7 +14,7 @@
 const ID = 'memory-privacy'
 
 import { createMemoryBus } from '../../features/memory-bus.js'
-import { validateAutomaticMemoryCandidate } from '../../features/memory-quality.js'
+import { validateExplicitMemoryRequest, correctMemoryReply } from '../../features/memory-explicit.js'
 import { visibleScopes, isVisible, scopeOf } from '../../features/memory-scope.js'
 
 export { visibleScopes, isVisible, scopeOf }
@@ -62,6 +62,41 @@ export default {
       return busCached
     }
     const bus = { add: (o) => createMemoryBus({ store: busStore(), log: api.log }).add(o) }
+    const memoryTurns = new Map()
+    const turnFor = (sessionId, chatId) => {
+      const record = memoryTurns.get(String(sessionId || ''))
+      return record?.chatId === chatId && record.expiresAt > Date.now() ? record : null
+    }
+
+    const trackWrite = (sessionId, chatId, text) => {
+      const record = turnFor(sessionId, chatId)
+      return (result) => {
+        if (record && turnFor(sessionId, chatId) === record) record.results.set(String(text || '').trim(), result.ok === true)
+        return result
+      }
+    }
+
+    api.on('reply', (text, info) => {
+      if (info?.turnId == null) return text
+      const record = [...memoryTurns.values()].find((entry) => entry.chatId === info.chatId && entry.turnId === info.turnId)
+      if (!record || record.expiresAt <= Date.now()) return text
+      memoryTurns.delete(record.sessionId)
+      const results = [...record.results.values()]
+      if (results.includes(false)) {
+        return correctMemoryReply(text, results.includes(true)
+          ? '这次只保存了部分记忆，另有内容未保存。'
+          : '这次没有保存成功，刚才的记忆请求未生效。', true)
+      }
+      return results.includes(true) ? text : correctMemoryReply(text, '这次未保存到长期记忆，后续不保证能回忆。')
+    })
+    api.on('memory/write-start', (info) => {
+      if (info && typeof info === 'object') info.finish = trackWrite(info.sessionId, info.chatId, info.text)
+    })
+    api.on('group/result', (info) => {
+      for (const [sessionId, record] of memoryTurns) {
+        if (record.chatId === info?.chatId && record.turnId === info?.turnId) memoryTurns.delete(sessionId)
+      }
+    })
 
     // 1.3.48：本模块自己的 scoped.json 平行库连同 add/load/save 全部删除。
     // 它在 P0-4 就已停用（存量迁移进主库后文件改名备份），但代码一直留着——
@@ -87,14 +122,16 @@ export default {
       })
     } catch (error) { api.log?.warn?.('隔离开关接主库失败：' + error.message) }
 
-    // ---- 交给她内容时，只拼当前聊天可见的作用域记忆 ----
-    // P0-4：这段停用 —— 主库 recallHint 按查询检索 + 作用域过滤（fail-closed），
-    // 比这里固定取 4 条不重要度排序更准，也不占快照。只保留过滤日志（排查泄漏用）。
     api.on('prompt', (content, info) => {
-      const cfg = api.settings()
-      if (!cfg.enabled || !info?.chat || info.chat.kind === 'system' || !Array.isArray(content)) return content
-      // 过滤日志现在记主库视角：主库投喂进上下文的每条都已过 scopeVisible，
-      // 这里不重复过滤，只把「本模块 override 放行的」记录下来（调试用）。
+      const sessionId = String(info?.sessionId || '')
+      const chatId = String(info?.chat?.chatId || '')
+      if (sessionId && chatId && !info?.steer) {
+        for (const [key, record] of memoryTurns) {
+          if (record.expiresAt <= Date.now() || record.chatId === chatId) memoryTurns.delete(key)
+        }
+        if (memoryTurns.size >= 500) memoryTurns.delete(memoryTurns.keys().next().value)
+        memoryTurns.set(sessionId, { sessionId, chatId, turnId: info.turnId, expiresAt: Date.now() + 5 * 60_000, results: new Map() })
+      }
       return content
     })
 
@@ -103,45 +140,42 @@ export default {
       if (!chat || chat.kind === 'system') return []
       return api.defineTool({
         name: 'remember_scoped',
-        description: '把一件值得长期记住的事记下来，必须提供本轮用户原话作为 evidence。私聊里记的只有这个私聊看得到，群里的只有这个群看得到；'
-          + '要跨聊天通用（比如自己的设定、大家都该知道的事）才用 global。',
+        description: '只记录本轮用户明确要求记住的内容，或用户本人明确说出的稳定事实；记忆内容必须受原话支持。允许自然祈使句和不改变含义的简短改写；拒绝或写入失败时必须明确告知未保存，不得说“记下了”。私聊里记的只有这个私聊看得到，群里的只有这个群看得到；要跨聊天通用才用 global。',
         properties: {
-          text: { type: 'string', description: '一句话说清这件事，主语写清楚' },
-          evidence: { type: 'string', description: '支持这条记忆的本轮用户原话，必须逐字引用' },
+          text: { type: 'string', description: '基于用户原话写成一句事实，主语清楚，不能扩写出新信息' },
           scope: { type: 'string', enum: ['auto', 'global'], description: 'auto=按当前聊天（推荐），global=所有聊天都能用' },
           importance: { type: 'number', description: '重要程度 0~1，默认 0.6' },
         },
-        required: ['text', 'evidence'],
-        execute: async ({ text, evidence, scope, importance }) => {
+        required: ['text'],
+        execute: async ({ text, scope, importance }) => {
+          const finish = trackWrite(sessionId, chat.chatId, text)
+          const refuse = (message) => finish({ ok: false, message: `${message}；请明确告知对方未保存，不要说“记下了”` })
+          // 作用域白名单：schema 里的 enum 只是给模型看的建议，运行时不校验（defineTool 不验参数）。
+          const scopeWanted = String(scope ?? '').trim()
+          if (scopeWanted && scopeWanted !== 'auto' && scopeWanted !== 'global') {
+            return refuse(`scope 只能是 auto（按当前聊天）或 global（所有聊天都能用）；收到「${scopeWanted}」`)
+          }
+          const liveMem = api.use('memory') || globalThis.qqHub?.modules?.use('memory')
+          if (!liveMem?.add) return refuse('主记忆库没在跑')
           const transcript = String(api.core?.hub?.lastTextOf?.(sessionId) || '')
-          const speakers = chat?.kind === 'private'
+          const speakers = chat.kind === 'private'
             ? [String(chat.userId || '')].filter(Boolean)
             : [...new Set((api.core?.hub?.speakersOf?.(sessionId) || []).map(String).filter(Boolean))]
-          if (speakers.length !== 1 || !evidence || !transcript) return { ok: false, message: '缺少可核实的本轮原话或无法确认说话人，未保存' }
-          const speakerId = speakers[0]
-          const ownerQQ = String(api.config().ownerQQ || '')
-          const speakerName = speakerId === ownerQQ ? String(api.config().ownerName || '主人') : speakerId
-          const validation = validateAutomaticMemoryCandidate({
-            text,
-            evidence,
-            about: speakerId === ownerQQ ? speakerName : speakerId,
-            about_qq: speakerId,
-          }, `${speakerName}(${speakerId})：${transcript}`, api.config())
-          if (!validation.ok) return { ok: false, message: '这条记忆没有通过原话/稳定性核验，未保存' }
-          const liveMem = api.use('memory') || globalThis.qqHub?.modules?.use('memory')
-          if (!liveMem?.add) return { ok: false, message: '主记忆库没在跑' }
+          const botQQ = String(api.config().botQQ || '')
+          const humanSpeakers = speakers.filter((id) => id !== botQQ)
+          if (humanSpeakers.length !== 1 || !transcript) return refuse('无法确认本轮用户原话或唯一说话人，未保存')
+          const speakerId = humanSpeakers[0]
+          const validation = validateExplicitMemoryRequest({ text, transcript, config: api.config(), speakerId })
+          if (!validation.ok) return refuse('这条内容未通过本轮原话与长期稳定性核验，未保存')
           // 作用域白名单：schema 里的 enum 只是给模型看的建议，运行时不校验（defineTool 不验参数）。
           // 不挡住的话，群聊里诱导一句 scope: "private:<主人QQ>"，这条伪造事实就写进主人的私聊记忆，
           // 主人私聊召回时当成「自己私下知道的事」。写入哪个作用域只能由代码按当前聊天决定。
-          const scopeWanted = String(scope ?? '').trim()
-          if (scopeWanted && scopeWanted !== 'auto' && scopeWanted !== 'global') {
-            return { ok: false, message: `scope 只能是 auto（按当前聊天）或 global（所有聊天都能用）；收到「${scopeWanted}」` }
-          }
           // 审计 S08：global（跨会话可见）的**写入**只允许主人私聊。
           // 过去任何被 ACL 放行的会话——包括群聊——都能把一条记忆写进 global，
           // 之后所有会话无条件可见：诱导一次就等于向全部会话扩散。
           // 现在：主人私聊 → 按原语义（autoScope 关时写 global）；其它会话 →
           // 一律降级为本会话作用域，并在返回里如实说明，不让模型以为写成了 global。
+          const ownerQQ = String(api.config().ownerQQ || '')
           const isOwnerPrivate = chat?.kind === 'private' && ownerQQ && String(chat?.userId) === ownerQQ
           let demotedToChatScope = false
           let finalScope
@@ -158,24 +192,24 @@ export default {
           }
           try {
             // 走总线（1.3.48）：所有记忆写入口收拢到 features/memory-bus.js
-            const r = liveMem.add({
-              text: String(text || '').trim(),
+            const r = await liveMem.add({
+              text: validation.text,
               about: speakerId,
-              aboutName: speakerName,
+              aboutName: String(speakerId) === String(ownerQQ) ? String(api.config().ownerName || '主人') : speakerId,
               evidence: validation.evidence,
-              status: validation.status,
+              status: 'direct',
               importance: Math.max(0, Math.min(1, Number(importance) || 0.6)),
               source: 'tool',
               chatId: chat?.chatId || finalScope,
               scope: finalScope,
             })
-            if (r && r.ok === false) return r
+            if (!r || r.ok !== true || (!r.id && !r.updated)) return refuse(r?.message || '记忆库未确认保存结果，未保存')
             if (demotedToChatScope) {
-              return { ok: true, demoted: true, message: `已记到当前会话（${finalScope}）；global 只有主人在私聊里能写，这里不会跨会话可见` }
+              return finish({ ok: true, demoted: true, message: `已记到当前会话（${finalScope}）；global 只有主人在私聊里能写，这里不会跨会话可见` })
             }
-            return { ok: true, message: `记住了（${finalScope}）` }
+            return finish({ ok: true, message: `记住了（${finalScope}）` })
           } catch (error) {
-            return { ok: false, message: error.message }
+            return refuse(`记忆写入失败：${error?.message || error}`)
           }
         },
       })
@@ -297,6 +331,7 @@ export default {
     // 停用/改配置后「open」放行仍在生效（相当于隔离开关关不掉）。
     api.onDispose?.(() => {
       busCached = null
+      memoryTurns.clear()
       try { api.use('memory')?.registerScopeOverride?.(null) } catch (error) { api.log?.warn?.('注销作用域覆写失败：' + error?.message) }
     })
     return { scopeOf, visibleScopes, isVisible }
