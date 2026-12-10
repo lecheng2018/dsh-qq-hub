@@ -47,6 +47,8 @@ export function createInboundRouter({
 }) {
   // 自身 QQ 号：命令闸/戳一戳判定要用（gateway 每个事件都带 self_id，这里记最新一份）。
   let selfId = ''
+  // chatKey → 上次发「戳一戳固定回复」的时间（冷却用，与模型回合的节流各自独立）。
+  const lastPokeReplyAt = new Map()
 
   /**
    * 入站主链（realtime/backfill 共用），顺序逐项对齐 legacy hub.onMessage：
@@ -62,6 +64,37 @@ export function createInboundRouter({
     const hook = isPoke ? moduleHooks?.poke : moduleHooks?.message
     const continueInbound = () => {
       if (!isPoke) return routeInboundCore(inbound, ev, source)
+      const pokeCfg = getConfig()?.group?.poke
+      // 面板「戳一戳回复」总开关（group.poke.enabled）：关掉就不进回合、不烧 token。
+      // 2026-12-10 修复：重构把 poke 分支搬进 inbound-router 时丢了这个检查，
+      // 开关变成只写不读（面板关掉了她照样回）。模块 poke 钩子仍在开关之前，模块想接管照常。
+      if (pokeCfg && pokeCfg.enabled === false) return { handled: 'poke-ignored' }
+      // 固定回复（group.poke.reply 非空）：直接发这一句，不进模型回合。
+      const canned = String(pokeCfg?.reply || '').trim()
+      if (canned) {
+        // 与模型回合同款的安全闸：总开关 / 静音 / ACL。
+        const cfg = getConfig()
+        if (!cfg.enabled) return { handled: 'disabled' }
+        if (typeof isMuted === 'function') {
+          try { if (isMuted(inbound.chatKey)) return { handled: 'muted' } } catch {}
+        }
+        const acl = checkAllowed(cfg, aclMsgFromInbound(inbound))
+        if (!acl.allowed) return { handled: 'acl-denied', reason: acl.reason }
+        // 冷却：没配过回落 20 秒（legacy 戳一戳节流同款），显式 0 = 不限频。
+        const cooldownSec = Number.isFinite(Number(pokeCfg.cooldownSec)) ? Number(pokeCfg.cooldownSec) : 20
+        const now = Date.now()
+        if (cooldownSec > 0 && now - (lastPokeReplyAt.get(inbound.chatKey) || 0) < cooldownSec * 1000) {
+          return { handled: 'poke-throttled' }
+        }
+        lastPokeReplyAt.set(inbound.chatKey, now)
+        outbox.request({
+          chatKey: inbound.chatKey,
+          sourceModuleId: 'core',
+          segments: [{ type: 'text', data: { text: canned } }],
+          force: true,
+        }).catch((error) => debug(`戳一戳固定回复发送失败：${error?.message || error}`))
+        return { handled: 'poke-reply' }
+      }
       try { interaction.rememberPoker(inbound.chatKey, String(inbound.sender?.userId || '')) } catch {}
       try { if (!interaction.claimPoke(inbound.chatKey)) return { handled: 'poke-throttled' } } catch {}
       const poke = inbound.segments.find((s) => s?.type === 'poke')
