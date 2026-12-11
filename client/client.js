@@ -2199,7 +2199,7 @@ function Group({ draft, setDraft }) {
     /* @__PURE__ */ h("div", { className: "ab-section-title" }, "群事件通知与辅助功能"),
     /* @__PURE__ */ h(Row, { label: "进群打招呼", hint: "有人进群或自己被拉进群时在群里说一句，开群多的别开" }, f.sw("group.welcome.enabled")),
     /* @__PURE__ */ h(Row, { label: "戳一戳回复", hint: "群里有人双击头像戳她时回一句" }, f.sw("group.poke.enabled")),
-    draft.group && draft.group.poke && draft.group.poke.enabled ? /* @__PURE__ */ h(Fragment, null, /* @__PURE__ */ h(Row, { label: "戳一戳回复内容" }, f.text("group.poke.reply", { placeholder: "干嘛呀" })), /* @__PURE__ */ h(Row, { label: "戳一戳冷却" }, f.range("group.poke.cooldownSec", 0, 300, 5, (v) => v + " 秒"))) : null,
+    draft.group && draft.group.poke && draft.group.poke.enabled ? /* @__PURE__ */ h(Fragment, null, /* @__PURE__ */ h(Row, { label: "戳一戳回复内容", hint: "被戳时直接发这句固定回复（不经过模型）；留空则按人设自由回" }, f.text("group.poke.reply", { placeholder: "干嘛呀" })), /* @__PURE__ */ h(Row, { label: "戳一戳冷却" }, f.range("group.poke.cooldownSec", 0, 300, 5, (v) => v + " 秒"))) : null,
     /* @__PURE__ */ h(Row, { label: "被移出群私聊通知", hint: "被踢或被退群时，在控制台和主人私聊里留一条记录" }, f.sw("group.leaveNotice")),
     /* @__PURE__ */ h(Row, { label: "回复失败群内提醒", hint: "报错或网络断开没回出来时在群里说一声，关则默默吞掉" }, f.sw("group.failNotice")),
     /* @__PURE__ */ h(Row, { label: "被禁言自动暂停", hint: "被群管理员禁言时暂停往这个群发消息直到解禁" }, f.sw("group.muteDetect")),

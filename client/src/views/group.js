@@ -66,7 +66,7 @@ function Group({ draft, setDraft }) {
         <Row label="戳一戳回复" hint="群里有人双击头像戳她时回一句">{f.sw('group.poke.enabled')}</Row>
         {draft.group && draft.group.poke && draft.group.poke.enabled ? (
           <Fragment>
-            <Row label="戳一戳回复内容">{f.text('group.poke.reply', { placeholder: '干嘛呀' })}</Row>
+            <Row label="戳一戳回复内容" hint="被戳时直接发这句固定回复（不经过模型）；留空则按人设自由回">{f.text('group.poke.reply', { placeholder: '干嘛呀' })}</Row>
             <Row label="戳一戳冷却">{f.range('group.poke.cooldownSec', 0, 300, 5, (v) => v + ' 秒')}</Row>
           </Fragment>
         ) : null}
