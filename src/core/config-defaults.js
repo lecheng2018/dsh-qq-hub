@@ -205,6 +205,9 @@ export const DEFAULTS_RAW = {
       perHour: 6,
       perTurn: 2,
       timeoutMs: 15000,
+      // 同词短缓存：这么多秒内同一个关键词直接复用上次结果（不打底座、不占小时额度）。
+      // 0 = 关掉。群里同一个问题常被几个人连着问，默认 60 秒够用且不会把旧闻当新闻。
+      cacheSeconds: 60,
       factGuard: { enabled: true, mode: 'guard' },
     },
     // 鱼群保护（移植自 surfcore）：同群同类 bot 太多时本轮不参与。名列表留空 = 用模块默认值

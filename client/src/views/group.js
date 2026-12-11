@@ -78,9 +78,10 @@ function Group({ draft, setDraft }) {
         <Row label="允许她联网查证" hint="群里有人认真问价格、新闻、版本、比分这类问题时，她可以先查一次再答；查不到就直说不知道，只按带来源的结果说。默认关。">{f.sw('group.webQa.enabled')}</Row>
         {draft.group && draft.group.webQa && draft.group.webQa.enabled ? (
           <Fragment>
-            <Row label="每个群每小时最多查" hint="只读检索的次数上限；一轮对话里她最多查一次，超了就用手上的信息说"
+            <Row label="每个群每小时最多查" hint="只读检索的次数上限；一轮对话里她最多查两次（先查一次，对不上可以换个词再查一次），超了就用手上的信息说"
             >{f.num('group.webQa.perHour', { min: 0, max: 60, fallback: 6 })}<span className="ab-muted">次</span></Row>
             <Row label="单次检索最多等多久" hint="超过这个时间没结果就放弃，不会拖住整轮回复">{f.num('group.webQa.timeoutMs', { min: 3, max: 60, scale: 1000, fallback: 15 })}<span className="ab-muted">秒</span></Row>
+            <Row label="同一个词不重复查" hint="这么多秒内同一个关键词直接复用上次结果，不再打一次检索、也不占上面的次数（群里同一个问题常被几个人连着问）。0 = 每次都重新查">{f.num('group.webQa.cacheSeconds', { min: 0, max: 300, fallback: 60 })}<span className="ab-muted">秒</span></Row>
           </Fragment>
         ) : null}
         <div className="ab-muted ab-small">说明：这个能力走 DSH 宿主的联网检索服务，本机没配检索源时她会直接说查不了，不会瞎编；也不会去打开谁发在群里的链接。</div>
