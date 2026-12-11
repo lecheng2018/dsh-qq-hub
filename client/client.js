@@ -2209,11 +2209,11 @@ function Group({ draft, setDraft }) {
       Row,
       {
         label: "每个群每小时最多查",
-        hint: "只读检索的次数上限；一轮对话里她最多查一次，超了就用手上的信息说"
+        hint: "只读检索的次数上限；一轮对话里她最多查两次（先查一次，对不上可以换个词再查一次），超了就用手上的信息说"
       },
       f.num("group.webQa.perHour", { min: 0, max: 60, fallback: 6 }),
       /* @__PURE__ */ h("span", { className: "ab-muted" }, "次")
-    ), /* @__PURE__ */ h(Row, { label: "单次检索最多等多久", hint: "超过这个时间没结果就放弃，不会拖住整轮回复" }, f.num("group.webQa.timeoutMs", { min: 3, max: 60, scale: 1e3, fallback: 15 }), /* @__PURE__ */ h("span", { className: "ab-muted" }, "秒"))) : null,
+    ), /* @__PURE__ */ h(Row, { label: "单次检索最多等多久", hint: "超过这个时间没结果就放弃，不会拖住整轮回复" }, f.num("group.webQa.timeoutMs", { min: 3, max: 60, scale: 1e3, fallback: 15 }), /* @__PURE__ */ h("span", { className: "ab-muted" }, "秒")), /* @__PURE__ */ h(Row, { label: "同一个词不重复查", hint: "这么多秒内同一个关键词直接复用上次结果，不再打一次检索、也不占上面的次数（群里同一个问题常被几个人连着问）。0 = 每次都重新查" }, f.num("group.webQa.cacheSeconds", { min: 0, max: 300, fallback: 60 }), /* @__PURE__ */ h("span", { className: "ab-muted" }, "秒"))) : null,
     /* @__PURE__ */ h("div", { className: "ab-muted ab-small" }, "说明：这个能力走 DSH 宿主的联网检索服务，本机没配检索源时她会直接说查不了，不会瞎编；也不会去打开谁发在群里的链接。"),
     /* @__PURE__ */ h("div", { className: "ab-section-title" }, "群内身份口径"),
     /* @__PURE__ */ h(Row, { label: "群里不提「主人」", hint: "打开后：群聊上下文、引用转述、群管提示都不写「主人」，按普通群友口径来，省得她在群里顺口说漏。防冒充条款和群管权限校验一个字不松，私聊不受影响。" }, f.sw("group.ownerNeutralInGroup")),
@@ -3116,7 +3116,9 @@ function safePanelPath(p) {
 var BUILTIN_PANEL_CALL_PREFIXES = {
   "memory-privacy": ["/memory-privacy/", "/memory/delete"],
   "purpose": ["/purpose/"],
-  "token-billing": ["/token-usage"]
+  "token-billing": ["/token-usage"],
+  // web-lookup（1.1.0）：状态 + 试搜两个只读/试跑接口，都在 /web-lookup/ 下
+  "web-lookup": ["/web-lookup/"]
 };
 function isPanelCallAllowed(moduleId, normalizedPath) {
   const prefixes = BUILTIN_PANEL_CALL_PREFIXES[String(moduleId || "")] || [];

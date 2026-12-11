@@ -14,12 +14,21 @@
 //
 // 外部网页内容一律当不可信数据：剥离常见提示词注入句式、隐去裸 QQ 号形状的数字、
 // 复用入站那套 DSL 中和（<inner>/<reply:>/<at:>/<voice>），再包进只读围栏交给模型。
+//
+// 1.1.0（2026-12-11）补的三件事：
+//   A. **失败分档**（degrade.js）：没配好 / 未就绪 / 超时 / 连不上 / 读不懂 / 空命中
+//      各给各的话。以前全塌成「没配好」，模型分不清该换词重试还是该闭嘴。
+//   B. **同词短缓存**：`group.webQa.cacheSeconds`（默认 60 秒）内同一个词复用上次结果，
+//      不打底座、不占小时额度；命中时把上次的证据重新记进本轮，fact-guard 照常认。
+//   C. **面板试搜**：`/web-lookup/status`、`/web-lookup/test` 两个接口 + panel.js，
+//      不用等群里出事故，就能看出「宿主 web 服务通不通、这次到底搜出什么」。
 
 import { defineTool, str } from '../../tools/tools.js'
 import { neutralizeInboundDsl, stripInvisible } from '../../chat/inbound.js'
 import { sanitizeOutbound } from '../../chat/reply-sanitize.js'
 import { asksForCurrentFact, guardLookupReply } from './fact-guard.js'
 import { createLookupTurns } from './turn-evidence.js'
+import { LOOKUP_MESSAGES, classifyLookupError, failureFor } from './degrade.js'
 
 export const LOOKUP_TOOL = 'qq_web_lookup'
 /** 环境变量硬覆盖：显式 off/0/false = 强制关闭（优先级高于配置，快速回滚用）。 */
@@ -32,7 +41,11 @@ const SUMMARY_MAX = 420 // WebSearchSource.summary：给模型读的长摘录，
 const OVERVIEW_MAX = 400 // WebSearchResult.content：顶层检索概览
 const DATE_MAX = 40 // WebSearchSource.publishedAt
 const FENCE_MAX = 3400
-const DEGRADE = '当前环境没配好联网检索，先不瞎编'
+/** 同词缓存上限：只防「同一个词反复打底座」，不落盘、不跨重启。 */
+const CACHE_MAX = 50
+const CACHE_HINT = '【这条是刚才查过的同一个词，直接复用上次结果；要更新的信息就换个说法再查】'
+/** 面板探活的独立超时：别让面板点一下等满 15 秒。 */
+const PROBE_TIMEOUT_MS = 5000
 
 /** 读灰度开关：只有显式写了 off/0/false 才算关；未设置/乱值 = 交给配置决定（返回 true）。 */
 export function readWebQaEnv(env = process.env) {
@@ -107,7 +120,7 @@ const safeHttpUrl = (u) => {
  *   · 顶层 `content`（检索概览）与 `truncated`（列表被截断）都如实带上，概览同样过 defang；
  *   · 没有任何可核验链接时仍然直说没查到 —— 无来源不冒充证据。
  * @param {unknown} res
- * @returns {{message: string, evidence: string}}
+ * @returns {{message: string, evidence: string, code: 'ok'|'empty', items: {title: string, excerpt: string, url: string, date: string}[], overview: string}}
  */
 function formatLookupResults(res) {
   const listLike = Array.isArray(res) ? null : res
@@ -143,8 +156,9 @@ function formatLookupResults(res) {
       '这次没有拿到带可核验链接的来源（没查到，或来源不可验证）。',
     ]
     if (overview) lines.push(`外部给的概览（没有来源链接佐证，别当成事实）：${overview}`)
-    lines.push('那就如实说不知道或说没查到，别编数字、别把猜测当结论。')
-    return { message: lines.join('\n'), evidence: '' }
+    // 空命中也要给下一步：换更具体的词再试一次（模型常直接放弃，或干脆开始编）。
+    lines.push(LOOKUP_MESSAGES.empty)
+    return { message: lines.join('\n'), evidence: '', code: 'empty', items: [], overview }
   }
 
   const body = usable.map((it, i) => {
@@ -166,6 +180,9 @@ function formatLookupResults(res) {
   return {
     message: out.length > FENCE_MAX ? `${visible}…（结果太长已截断）` : out,
     evidence: visible.slice(sourceStart, sourceStart + body.join('\n').length),
+    code: 'ok',
+    items: usable,
+    overview,
   }
 }
 
@@ -176,8 +193,9 @@ export function fenceLookupResults(res) {
 export default {
   id: 'web-lookup',
   name: '群只读联网检索',
-  version: '1.0.0',
+  version: '1.1.0',
   description: '群里被认真问事实/时效类问题时查一下再答（qq_web_lookup，只读、默认关、按群限额）',
+  panel: 'panel.js',
   setup(api) {
     const offs = []
     // 每群（或每个私聊域）每小时检索时刻：纯内存，重启清零，是软预算不是账本
@@ -207,6 +225,32 @@ export default {
       list.push(now())
       hourly.set(key, list)
     }
+
+    // ---- 同词短缓存：只存最近 CACHE_MAX 条，不落盘、不跨重启；cacheSeconds=0 关闭 ----
+    const cache = new Map()
+    function cacheTtlMs(cfg) {
+      return Math.round(Math.min(300, Math.max(0, Number(cfg?.group?.webQa?.cacheSeconds ?? 60))) * 1000)
+    }
+    function cacheGet(cfg, key) {
+      const ttl = cacheTtlMs(cfg)
+      if (!ttl) return null
+      const hit = cache.get(key)
+      if (!hit) return null
+      if (now() - hit.at >= ttl) { cache.delete(key); return null }
+      cache.delete(key) // 命中就挪到队尾（LRU）
+      cache.set(key, hit)
+      return hit
+    }
+    function cacheSet(cfg, key, value) {
+      if (!cacheTtlMs(cfg)) return
+      cache.set(key, { at: now(), ...value })
+      while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value)
+    }
+    // 本地守卫计时器：底座 promise 永不落地时也要有人把回合放出来（见 execute 里的注释）。
+    const withGuard = (pending, label, ms) => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(label)), ms)
+      Promise.resolve(pending).then(resolve, reject).finally(() => clearTimeout(timer))
+    })
     offs.push(api.on?.('prompt', (_content, info) => {
       if (!info?.steer && info?.chat?.chatId && webQaEnabled(api.config())) {
         turns.begin(info.sessionId, info.chat.chatId, info.turnId)
@@ -230,22 +274,31 @@ export default {
         required: ['query'],
         execute: async (args) => {
           const cfg = api.config() || {}
-          if (!webQaEnabled(cfg)) return { ok: false, message: '这会儿联网问答没开着，先不查' }
+          if (!webQaEnabled(cfg)) return failureFor('off')
           const turn = turns.forTool(sessionId, chatIdOf(chat))
-          if (!turn) return { ok: false, message: '本轮已结束，不能继续检索' }
-          const key = scopeKey(chat)
-          const perHour = Number(cfg.group?.webQa?.perHour ?? 6)
-          if (!budgetAllowed(key, perHour)) return { ok: false, message: '这会儿查太多了，本轮先不查了' }
-          const perTurn = Math.max(1, Math.round(Number(cfg.group?.webQa?.perTurn ?? 2)))
-          if (turn.queries.size >= perTurn) return { ok: false, message: '这一轮查得够多了，先用手上的信息说；还查不到就直说不知道' }
+          if (!turn) return failureFor('closed')
           const query = sanitizeLookupQuery(args?.query)
-          if (!query) return { ok: false, message: '要查什么都没说清楚，先问明白再查' }
-          if (turn?.queries.has(query)) {
-            return { ok: false, message: '刚才用的就是这个关键词，没查到就说没查到；要再查就换个更具体、带上产品名或型号的说法，别拿同一个词重复查' }
+          if (!query) return failureFor('blank')
+
+          // 同词缓存排在最前：命中就**不打底座、不占小时额度、不占 perTurn**。
+          // 群里同一个问题常被几个人连着问，复用上次结果比再打一次便宜得多。
+          // 命中时把上次的证据重新记进本轮 —— 否则 fact-guard 会当成「没检索就说了型号」。
+          const cacheKey = scopeKey(chat) + '\u0000' + query
+          const hit = cacheGet(cfg, cacheKey)
+          if (hit) {
+            if (turns.active(turn) && hit.evidence) turn.sources.push(hit.evidence)
+            return { ok: true, code: 'cached', message: hit.message + '\n' + CACHE_HINT }
           }
 
+          const key = scopeKey(chat)
+          const perHour = Number(cfg.group?.webQa?.perHour ?? 6)
+          if (!budgetAllowed(key, perHour)) return failureFor('quota')
+          const perTurn = Math.max(1, Math.round(Number(cfg.group?.webQa?.perTurn ?? 2)))
+          if (turn.queries.size >= perTurn) return failureFor('perTurn')
+          if (turn.queries.has(query)) return failureFor('dup')
+
           const web = webService()
-          if (!web || typeof web.search !== 'function') return { ok: false, message: DEGRADE }
+          if (!web || typeof web.search !== 'function') return failureFor('setup')
           const provider = (() => {
             try { return api.core?.hub?.modelFor?.(chat)?.provider || undefined } catch { return undefined }
           })()
@@ -257,29 +310,77 @@ export default {
           // 底座返回的 promise 永远不落地时整个进程就没有任何 ref 句柄 ——
           // Node 22 的 test runner 会直接判 cancelledByParent（compatibility job 实测踩过）。
           // 计时器在 finally 里 clearTimeout，不会把宿主拖住。
-          const withGuard = (pending, label) => new Promise((resolve, reject) => {
-            const timer = setTimeout(() => reject(new Error(label)), timeoutMs)
-            Promise.resolve(pending).then(resolve, reject).finally(() => clearTimeout(timer))
-          })
           turn?.queries.add(query)
           try {
             if (typeof web.searchReady === 'function') {
-              const ready = await withGuard(web.searchReady(provider), 'web-ready-timeout')
-              if (!ready) { turn?.queries.delete(query); return { ok: false, message: DEGRADE } }
+              const ready = await withGuard(web.searchReady(provider), 'web-ready-timeout', timeoutMs)
+              if (!ready) { turn?.queries.delete(query); return failureFor('ready') }
             }
-            const res = await withGuard(web.search({ query, maxResults: RESULT_MAX, llmProvider: provider }, signal), 'web-search-timeout')
+            const res = await withGuard(web.search({ query, maxResults: RESULT_MAX, llmProvider: provider }, signal), 'web-search-timeout', timeoutMs)
             noteBudget(key)
-            const { message, evidence } = formatLookupResults(res)
+            const { message, evidence, code } = formatLookupResults(res)
             if (turns.active(turn) && evidence) turn.sources.push(evidence)
-            return { ok: true, message }
+            cacheSet(cfg, cacheKey, { message, evidence })
+            return { ok: true, code, message }
           } catch (error) {
             turn?.queries.delete(query)
-            api.log?.debug?.(`群联网检索降级：${error?.code || error?.message || error}`)
-            return { ok: false, message: DEGRADE }
+            const code = classifyLookupError(error)
+            // 只记分类与错误码：不把上游报错正文、查询词写进日志（和原来一个口径）。
+            api.log?.debug?.('群联网检索降级（' + code + '）：' + (error?.code || error?.name || 'error'))
+            return failureFor(code)
           }
         },
       })
     }))
+
+    // ---- 面板：状态 + 试搜 ----
+    // 都挂在 /qq-hub/api 面板围栏后面（Host / 同源 / 认证由宿主与面板守卫负责）。
+    // 试搜会真的花一次上游额度，所以显式标 sideEffect，且**不写缓存、不计群额度**。
+    function probeStatus() {
+      const cfg = api.config() || {}
+      const web = webService()
+      const base = {
+        enabled: webQaEnabled(cfg),
+        envOff: !readWebQaEnv(),
+        hasService: Boolean(web) && typeof web.search === 'function',
+        perHour: Number(cfg.group?.webQa?.perHour ?? 6),
+        perTurn: Number(cfg.group?.webQa?.perTurn ?? 2),
+        timeoutMs: Number(cfg.group?.webQa?.timeoutMs ?? 15000),
+        cacheSeconds: Math.round(cacheTtlMs(cfg) / 1000),
+        cacheSize: cache.size,
+        factGuard: Object.assign({}, cfg.group?.webQa?.factGuard || {}),
+      }
+      if (!base.hasService) return Object.assign(base, { ok: true, ready: false, detail: '宿主没有 web 服务：DSH 太旧，或没装/没开搜索插件' })
+      if (typeof web.searchReady !== 'function') return Object.assign(base, { ok: true, ready: true, detail: '宿主没提供探活接口，按可用处理' })
+      return withGuard(web.searchReady(), 'web-ready-timeout', PROBE_TIMEOUT_MS).then(
+        (ready) => Object.assign(base, { ok: true, ready: ready !== false, detail: ready === false ? '搜索源没就绪：宿主那边没配搜索服务' : '' }),
+        () => Object.assign(base, { ok: true, ready: false, detail: '探活超时或报错' }),
+      )
+    }
+
+    api.route?.('/web-lookup/status', async () => probeStatus(), { sideEffect: false })
+    api.route?.('/web-lookup/test', async (req) => {
+      const body = await api.core.http.body(req).catch(() => ({}))
+      const query = sanitizeLookupQuery(body?.query)
+      if (!query) return failureFor('blank')
+      const cfg = api.config() || {}
+      const web = webService()
+      if (!web || typeof web.search !== 'function') return failureFor('setup')
+      const timeoutMs = Math.min(60_000, Math.max(3000, Number(cfg.group?.webQa?.timeoutMs ?? 15000)))
+      try {
+        if (typeof web.searchReady === 'function') {
+          const ready = await withGuard(web.searchReady(), 'web-ready-timeout', timeoutMs)
+          if (!ready) return failureFor('ready')
+        }
+        const res = await withGuard(web.search({ query, maxResults: RESULT_MAX }), 'web-search-timeout', timeoutMs)
+        const out = formatLookupResults(res)
+        return { ok: true, code: out.code, message: out.message, items: out.items }
+      } catch (error) {
+        const code = classifyLookupError(error)
+        api.log?.debug?.('联网试搜失败（' + code + '）：' + (error?.code || error?.name || 'error'))
+        return failureFor(code)
+      }
+    }, { sideEffect: true })
 
     // ---- 规则：同样只在开启时注入，关掉逐字回到基线 ----
     offs.push(api.rule((kind, cfg) => {

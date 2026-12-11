@@ -61,6 +61,8 @@ export const BUILTIN_PANEL_CALL_PREFIXES = {
   'memory-privacy': ['/memory-privacy/', '/memory/delete'],
   'purpose': ['/purpose/'],
   'token-billing': ['/token-usage'],
+  // web-lookup（1.1.0）：状态 + 试搜两个只读/试跑接口，都在 /web-lookup/ 下
+  'web-lookup': ['/web-lookup/'],
 }
 
 /**

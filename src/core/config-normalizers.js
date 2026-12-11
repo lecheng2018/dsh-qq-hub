@@ -273,6 +273,8 @@ function normalizeGroup(c) {
   g.webQa.perHour = Math.round(num(g.webQa.perHour, 6, 0, 60))
   g.webQa.perTurn = Math.round(num(g.webQa.perTurn, 2, 1, 3))
   g.webQa.timeoutMs = Math.round(num(g.webQa.timeoutMs, 15000, 3000, 60000))
+  // 同词缓存 0~300 秒；0 = 关（每次都打底座）
+  g.webQa.cacheSeconds = Math.round(num(g.webQa.cacheSeconds, 60, 0, 300))
   if (!isObj(g.webQa.factGuard)) g.webQa.factGuard = {}
   g.webQa.factGuard.enabled = bool(g.webQa.factGuard.enabled, true)
   g.webQa.factGuard.mode = g.webQa.factGuard.mode === 'log' ? 'log' : 'guard'

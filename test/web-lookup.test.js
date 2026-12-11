@@ -33,9 +33,10 @@ function loadModule({ cfg, web, hub = {}, envKeep = false } = {}) {
   const contexts = []
   const events = []
   const listeners = new Map()
+  const routes = new Map()
   const api = {
     id: 'web-lookup',
-    core: { hub: { modelFor: () => ({ provider: 'minimax', model: 'm-mix' }), ...hub }, onebot: { call: async () => ({}) } },
+    core: { hub: { modelFor: () => ({ provider: 'minimax', model: 'm-mix' }), ...hub }, onebot: { call: async () => ({}) }, http: { body: async (req) => (req && req.body) || {} } },
     dsh: { get: (name) => (name === 'web' ? web : null), on: (name, fn) => { listeners.set(name, fn); return () => listeners.delete(name) } },
     config: () => cfg,
     log,
@@ -43,6 +44,7 @@ function loadModule({ cfg, web, hub = {}, envKeep = false } = {}) {
     rule: (fn) => rules.push(fn),
     context: (fn) => contexts.push(fn),
     on: (name, fn) => { events.push([name, fn]); return noop },
+    route: (path, handler, opts) => { routes.set(path, { handler, opts: opts || {} }); return noop },
     lazy: () => ({ addEvent: noop }),
     use: () => null,
   }
@@ -64,6 +66,7 @@ function loadModule({ cfg, web, hub = {}, envKeep = false } = {}) {
   return {
     api,
     tool,
+    routes,
     ruleText,
     toolsCount: tools.length,
     emitEvent: (name, ...args) => listeners.get(name)?.(...args),
@@ -164,14 +167,14 @@ test('③ 每群每小时预算：超过 perHour 就拒，且不再打到底座'
   m.start(3)
   const denied = await m.tool.execute({ query: '问题 3' }, {})
   assert.equal(denied.ok, false, '超出每小时预算必须拒绝')
-  assert.match(denied.message, /查太多|这会儿/, '拒绝要成人话')
+  assert.match(denied.message, /用完了|查太多|这会儿|没法核实/, '拒绝要成人话')
   assert.equal(calls.length, 2, '被拒绝的配额请求不该再打底座')
 })
 
 test('③ 单回合最多 2 次：同词拒、换词放行、第三次拒，turn/end 后重置', async () => {
   const calls = []
   const web = OK_WEB({ search: async (args) => { calls.push(args); return { sources: [{ title: 'x', url: 'https://example.com/x', snippet: 'y' }], truncated: false } } })
-  const m = loadModule({ cfg: cfgWith({ enabled: true, perHour: 10, perTurn: 2, timeoutMs: 15000 }), web })
+  const m = loadModule({ cfg: cfgWith({ enabled: true, perHour: 10, perTurn: 2, timeoutMs: 15000, cacheSeconds: 0 }), web })
   const first = await m.tool.execute({ query: '第一个问题' }, {})
   assert.equal(first.ok, true)
   const dup = await m.tool.execute({ query: '第一个问题' }, {})
@@ -713,4 +716,136 @@ test('时效问题未查、无来源概览、日常闲聊和澄清问题', async
   await m.tool.execute({ query: 'GLM' })
   m.complete('GLM-4.6 已上线', 1)
   assert.match(m.emitReply('GLM-4.6 已上线', latestQuestion), /还没查到/)
+})
+
+// ---------- 1.1.0：失败分档 + 同词短缓存 + 面板接口 ----------
+// 背景：以前所有失败都塌成同一句「当前环境没配好联网检索」，模型分不清该换词重试
+// 还是该闭嘴；群里同一个问题被几个人连着问时，每次都真打一次底座、每次都吃额度。
+
+const counted = (seen) => OK_WEB({ search: async (args) => { seen.push(args); return OK_WEB().search() } })
+
+test('⑩ 分档：每个闸门都带自己的 code', async () => {
+  const off = loadModule({ cfg: cfgWith({ enabled: false }), web: OK_WEB() })
+  assert.equal(off.tool, undefined, '总开关关着就不挂工具')
+
+  const on = loadModule({ cfg: cfgWith({ enabled: true, perHour: 6, perTurn: 2, timeoutMs: 15000, cacheSeconds: 0 }), web: OK_WEB() })
+  assert.equal((await on.tool.execute({ query: '   ' }, { })).code, 'blank')
+
+  const first = await on.tool.execute({ query: 'iPhone 17e 二手' }, { })
+  assert.equal(first.code, 'ok')
+  const dup = await on.tool.execute({ query: 'iPhone 17e 二手' }, { })
+  assert.equal(dup.code, 'dup', '同词第二次仍然被拦（缓存关掉时）')
+  assert.equal((await on.tool.execute({ query: 'iPhone 17e 全新' }, { })).code, 'ok', '换词放行')
+  assert.equal((await on.tool.execute({ query: '第三个词' }, { })).code, 'perTurn', '单轮 2 次用完')
+})
+
+test('⑩ 未就绪 / 超时 / 连不上 / 没服务：四种码，别再混成一句', async () => {
+  const notReady = loadModule({ cfg: cfgWith({ enabled: true, perHour: 6, timeoutMs: 15000 }), web: OK_WEB({ searchReady: async () => false }) })
+  assert.equal((await notReady.tool.execute({ query: '甲' }, { })).code, 'ready')
+
+  const slow = loadModule({
+    cfg: cfgWith({ enabled: true, perHour: 6, timeoutMs: 300 }),
+    web: OK_WEB({ search: () => new Promise(() => { }) }),
+  })
+  assert.equal((await slow.tool.execute({ query: '乙' }, { })).code, 'timeout')
+
+  const boom = loadModule({
+    cfg: cfgWith({ enabled: true, perHour: 6, timeoutMs: 15000 }),
+    web: OK_WEB({ search: async () => { const e = new Error('boom'); e.code = 'ECONNRESET'; throw e } }),
+  })
+  assert.equal((await boom.tool.execute({ query: '丙' }, { })).code, 'network')
+
+  const noWeb = loadModule({ cfg: cfgWith({ enabled: true, perHour: 6, timeoutMs: 15000 }), web: null })
+  assert.equal((await noWeb.tool.execute({ query: '丁' }, { })).code, 'setup')
+
+  const noProvider = loadModule({
+    cfg: cfgWith({ enabled: true, perHour: 6, timeoutMs: 15000 }),
+    web: OK_WEB({ search: async () => { const e = new Error('x'); e.code = 'WEB_PROVIDER_NOT_CONFIGURED'; throw e } }),
+  })
+  assert.equal((await noProvider.tool.execute({ query: '戊' }, { })).code, 'setup', 'WebError 家族算没配好')
+})
+
+test('⑩ 额度用尽：quota 且明确要求「说没法核实」', async () => {
+  const m = loadModule({ cfg: cfgWith({ enabled: true, perHour: 1, perTurn: 3, timeoutMs: 15000, cacheSeconds: 0 }), web: OK_WEB() })
+  assert.equal((await m.tool.execute({ query: '一号' }, { })).ok, true)
+  const r = await m.tool.execute({ query: '二号' }, { })
+  assert.equal(r.code, 'quota')
+  assert.match(r.message, /没法核实/)
+})
+
+test('⑪ 同词缓存：60 秒内复用，不打底座、不占额度、证据照样算本轮', async () => {
+  const seen = []
+  const m = loadModule({ cfg: cfgWith({ enabled: true, perHour: 1, perTurn: 3, timeoutMs: 15000 }), web: counted(seen) })
+
+  const first = await m.tool.execute({ query: 'iPhone 17e 二手' }, { })
+  assert.equal(first.code, 'ok')
+  assert.equal(seen.length, 1)
+
+  const again = await m.tool.execute({ query: 'iPhone 17e 二手' }, { })
+  assert.equal(again.ok, true)
+  assert.equal(again.code, 'cached')
+  assert.equal(seen.length, 1, '命中缓存不许再打底座')
+  assert.match(again.message, /刚才查过的同一个词/)
+  assert.match(again.message, /example\.com\/a/, '复用上次的围栏结果')
+
+  const other = await m.tool.execute({ query: '换个词' }, { })
+  assert.equal(other.code, 'quota', '缓存命中不占额度：撞上限的是换词这一次')
+})
+
+test('⑪ cacheSeconds=0 关掉缓存：下一轮同一个词重新打底座', async () => {
+  const seen = []
+  const m = loadModule({ cfg: cfgWith({ enabled: true, perHour: 6, perTurn: 3, timeoutMs: 15000, cacheSeconds: 0 }), web: counted(seen) })
+  await m.tool.execute({ query: '同词' }, { })
+  m.emitTurnEnd()
+  m.start(2)
+  await m.tool.execute({ query: '同词' }, { })
+  assert.equal(seen.length, 2, '缓存关着，换一轮同一个词还是要真查')
+})
+
+test('⑫ 面板 status：没 web 服务时说清楚，就绪时报限额', async () => {
+  const off = loadModule({ cfg: cfgWith({ enabled: true }), web: null })
+  const bad = await off.routes.get('/web-lookup/status').handler({ })
+  assert.equal(bad.ok, true)
+  assert.equal(bad.hasService, false)
+  assert.equal(bad.ready, false)
+  assert.match(bad.detail, /web 服务/)
+  assert.equal(off.routes.get('/web-lookup/status').opts.sideEffect, false, '状态接口只读')
+
+  const on = loadModule({ cfg: cfgWith({ enabled: true, perHour: 9, perTurn: 2, timeoutMs: 20000, cacheSeconds: 120 }), web: OK_WEB() })
+  const ok = await on.routes.get('/web-lookup/status').handler({ })
+  assert.equal(ok.ready, true)
+  assert.equal(ok.perHour, 9)
+  assert.equal(ok.cacheSeconds, 120)
+})
+
+test('⑫ 面板 test：未配置返回 setup；成功返回 items；不写缓存、不计额度', async () => {
+  const off = loadModule({ cfg: cfgWith({ enabled: false }), web: null })
+  const bad = await off.routes.get('/web-lookup/test').handler({ body: { query: '随便' } })
+  assert.equal(bad.ok, false)
+  assert.equal(bad.code, 'setup')
+
+  const seen = []
+  const m = loadModule({ cfg: cfgWith({ enabled: true, perHour: 1, timeoutMs: 15000 }), web: counted(seen) })
+  const ok = await m.routes.get('/web-lookup/test').handler({ body: { query: 'iPhone 17e 二手' } })
+  assert.equal(ok.ok, true)
+  assert.equal(ok.code, 'ok')
+  assert.equal(ok.items.length, 2)
+  assert.equal(ok.items[0].url, 'https://example.com/a')
+  assert.equal(m.routes.get('/web-lookup/test').opts.sideEffect, true, '试搜会花上游额度')
+
+  // 试搜不写缓存：紧接着用同一个词走工具，仍然要真查一次
+  await m.tool.execute({ query: 'iPhone 17e 二手' }, { })
+  assert.equal(seen.length, 2)
+
+  const blank = await m.routes.get('/web-lookup/test').handler({ body: { query: '   ' } })
+  assert.equal(blank.code, 'blank')
+  assert.equal(seen.length, 2, '空查询不打扰底座')
+})
+
+test('⑬ cacheSeconds 归一化：默认 60，范围 0~300', async () => {
+  const { normalize } = await import('../src/core/config.js')
+  assert.equal(normalize({ }).group.webQa.cacheSeconds, 60)
+  assert.equal(normalize({ group: { webQa: { cacheSeconds: 0 } } }).group.webQa.cacheSeconds, 0)
+  assert.equal(normalize({ group: { webQa: { cacheSeconds: 999 } } }).group.webQa.cacheSeconds, 300)
+  assert.equal(normalize({ group: { webQa: { cacheSeconds: -3 } } }).group.webQa.cacheSeconds, 0)
 })
