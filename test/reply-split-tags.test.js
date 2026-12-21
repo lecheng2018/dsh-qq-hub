@@ -27,6 +27,13 @@ test('硬拆不会把 <sticker:…> 标签切坏（它会被正确提取成表�
   }
 })
 
+test('模型泄漏的函数调用闭标签 </arg_value> 在入口被剥掉（2026-12-20 线上现象）', () => {
+  const out = textsOf('没查到稳定的 而且这个我帮不了 绕不过去就别硬绕了</arg_value>')
+  const joined = out.join('')
+  assert.equal(joined.includes('arg_value'), false, '标签不能漏进 QQ：' + JSON.stringify(out))
+  assert.equal(joined.includes('没查到稳定的 而且这个我帮不了 绕不过去就别硬绕了'), true, '正文要原样保留')
+})
+
 test('短句原样通过，不该乱切', () => {
   assert.deepEqual(textsOf('草'), ['草'])
   assert.deepEqual(textsOf('不告诉你'), ['不告诉你'])
