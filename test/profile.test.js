@@ -418,7 +418,7 @@ test('发送头像经过模拟 OneBot 网关，只有一条真实图片段而不
 
 test('主人热切换后新工具无需重载即可修改资料和发送头像', async () => {
   const s = setup({ cfg: { enabled: true, dryRun: false } })
-  const newOwner = '30000003'
+  const newOwner = '30003'
   s.set({ ownerQQ: newOwner })
   const tools = s.tools({ kind: 'private', chatId: `private:${newOwner}`, userId: newOwner })
   assert.equal((await tools.qq_set_nickname.execute({ name: '新昵称' })).ok, true)
@@ -441,7 +441,7 @@ test('换头像在试运行和调试模式返回模拟结果且无设置动作',
 
 test('头像入队后切换主人、模式、发言者或卸载，在共享 Outbox 最终闸拒绝', async () => {
   for (const change of [
-    (s) => s.set({ ownerQQ: '30000003' }),
+    (s) => s.set({ ownerQQ: 'owner-changed' }),
     (s) => s.set({ botQQ: 'bot-changed' }),
     (s) => s.set({ debug: true }),
     (s) => s.mixed(),
