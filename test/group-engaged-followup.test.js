@@ -271,6 +271,16 @@ test('端到端：合并窗内纯摇号插话进来的 B 不获得追问粘性�
   })
   // A 与 D/B 在同一 tick 连发：保证开窗（groupWaitSec）内的合流不受调度抖动影响
   const pA = f.core.dispatchLegacyEvent(groupMsg(301, '1+1', { uid: '30001', atBot: true }))
+  await new Promise((resolve, reject) => {
+    const deadline = Date.now() + 1000
+    const check = () => {
+      const turnId = f.core.controller.mergingTurnOf('group:777')
+      if (turnId) return resolve(turnId)
+      if (Date.now() >= deadline) return reject(new Error('A 的 must 回合未在 1 秒内开启合流窗'))
+      setTimeout(check, 1)
+    }
+    check()
+  })
   const pD = f.core.dispatchLegacyEvent(groupMsg(302, '游戏天气都不错', { uid: '30004', atBot: true }))
   const pB = f.core.dispatchLegacyEvent(groupMsg(303, '随便聊聊', { uid: '30002' }))
   const [ra, rd, rb] = await Promise.all([pA, pD, pB])
