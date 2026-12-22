@@ -27,6 +27,27 @@ test('硬拆不会把 <sticker:…> 标签切坏（它会被正确提取成表�
   }
 })
 
+test('模型泄漏的函数调用闭标签 </arg_value> 在入口被剥掉（2026-12-20 线上现象）', () => {
+  const out = textsOf('没查到稳定的 而且这个我帮不了 绕不过去就别硬绕了</arg_value>')
+  const joined = out.join('')
+  assert.equal(joined.includes('arg_value'), false, '标签不能漏进 QQ：' + JSON.stringify(out))
+  assert.equal(joined.includes('没查到稳定的 而且这个我帮不了 绕不过去就别硬绕了'), true, '正文要原样保留')
+})
+
+test('模型泄漏的函数调用参数标签在文本、report 和 voice 中均清理', () => {
+  const text = '正文结束</arg_value>'
+  assert.deepEqual(textsOf(text), ['正文结束'])
+  const report = parseReply(`<report>报表内容</arg_value></report>`).items
+  assert.equal(report.some((item) => String(item.value).includes('arg_value')), false)
+  const voice = parseReply('<voice>语音内容</arg_value></voice>').items
+  assert.equal(voice.find((item) => item.kind === 'voice')?.value, '语音内容')
+})
+
+test('代码块中的 arg_value 示例按字面保留', () => {
+  const code = '```text\n</arg_value>\n```'
+  assert.deepEqual(textsOf(code), ['</arg_value>'])
+})
+
 test('短句原样通过，不该乱切', () => {
   assert.deepEqual(textsOf('草'), ['草'])
   assert.deepEqual(textsOf('不告诉你'), ['不告诉你'])
@@ -78,4 +99,22 @@ test('冒号不再被当成切开处的收尾标点', () => {
   for (const t of out) {
     assert.equal(/[，,、：:；;]$/.test(t), false, '切开处不能带标点：' + JSON.stringify(t))
   }
+})
+
+
+test('正文中间引用 arg_value 标签保留字面含义', () => {
+  const text = '协议里的 </arg_value> 是结束标签'
+  assert.deepEqual(textsOf(text), [text])
+})
+
+test('行内代码里的 arg_value 标签在末尾也保留', () => {
+  assert.deepEqual(textsOf('标签写作 `</arg_value>`'), ['标签写作 </arg_value>'])
+})
+
+test('语音和报告内容仅清除尾部泄漏标签', () => {
+  const items = parseReply('<voice>语音内容</arg_value></voice>|||<report>报告内容</arg_value></report>').items
+  assert.ok(items.some((item) => item.kind === 'voice' && item.value === '语音内容'))
+  assert.ok(items.some((item) => item.kind === 'text' && item.value === '报告内容'))
+  assert.equal(items.some((item) => item.value.includes('</arg_value>')), false)
+  assert.deepEqual(parseReply('<voice>协议里的 </arg_value> 是结束标签</voice>').items, [{ kind: 'voice', value: '协议里的 </arg_value> 是结束标签' }])
 })
