@@ -1,5 +1,9 @@
 # 更新记录
 
+## 未发布
+
+- **放宽 DSH 版本要求**：`engines.dsh` 由 `^0.2.3-alpha.2`（上限 `<0.3.0`）放宽为 `>=0.2.3-alpha.2 <0.4.0-0`，让插件能在 DSH 0.3.x 上加载、同时排除 0.4.0 及其预发布版本。此前 `0.3.0-rc.2` 会以 `incompatible-version` 拒绝本插件。兼容性核对：patch 引用的全部 DSH 包（persona / time-context / 各 tool-* / compaction-* 等）与插件实际使用的 `sessionController`、`sessionTitle`、`slots` 等接口在 0.3.0-rc.2 中均健在，无改名或移除的表面，属纯声明过期。README 的环境要求同步更新。
+
 ## 1.6.0
 
 **v1.5.4 之后的正式版（2026-12-11）**，收拢群只读联网检索增强（#315）与戳一戳开关修复（#314）。
