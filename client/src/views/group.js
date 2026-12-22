@@ -75,10 +75,16 @@ function Group({ draft, setDraft }) {
         <Row label="被禁言自动暂停" hint="被群管理员禁言时暂停往这个群发消息直到解禁">{f.sw('group.muteDetect')}</Row>
 
         <div className="ab-section-title">联网问答（只读）</div>
-        <Row label="允许她联网查证" hint="群里有人认真问价格、新闻、版本、比分这类问题时，她可以先查一次再答；查不到就直说不知道，只按带来源的结果说。默认关。">{f.sw('group.webQa.enabled')}</Row>
+        <Row label="允许她联网查证" hint="群聊中先核实公开事实，查不到再说不知道。只按带来源的结果回答。默认关。">{f.sw('group.webQa.enabled')}</Row>
         {draft.group && draft.group.webQa && draft.group.webQa.enabled ? (
           <Fragment>
-            <Row label="每个群每小时最多查" hint="只读检索的次数上限；一轮对话里她最多查两次（先查一次，对不上可以换个词再查一次），超了就用手上的信息说"
+            <Row label="群聊查证策略" hint="保守：明确要求或实时问题。均衡：也查机制、资格、额度和事实追问。积极：进一步覆盖不确定的外部知识，可启用漏搜补救。">{f.select('group.webQa.mode', [
+              { value: 'conservative', label: '保守' }, { value: 'balanced', label: '均衡' }, { value: 'proactive', label: '积极' },
+            ])}</Row>
+            <Row label="结合上下文识别短追问" hint="根据引用、上一条回复和最近话题判断“咋掉的”“真的假的”等是否需要查证。">{f.sw('group.webQa.contextAware')}</Row>
+            {draft.group.webQa.mode === 'proactive' ? <Row label="漏搜时补查一次" hint="被问到可识别的公开话题，没查就答不确定时，尝试一次只读检索；有来源时额外请模型整理答案，会增加耗时和费用。">{f.sw('group.webQa.retryOnUncertainty')}</Row> : null}
+            <Row label="每轮最多查" hint="首次结果不相关时可换词再查，默认 2 次。">{f.num('group.webQa.perTurn', { min: 1, max: 3, fallback: 2 })}<span className="ab-muted">次</span></Row>
+            <Row label="每个群每小时最多查" hint="未命中缓存的检索上限，0 表示不给新检索额度。"
             >{f.num('group.webQa.perHour', { min: 0, max: 60, fallback: 6 })}<span className="ab-muted">次</span></Row>
             <Row label="单次检索最多等多久" hint="超过这个时间没结果就放弃，不会拖住整轮回复">{f.num('group.webQa.timeoutMs', { min: 3, max: 60, scale: 1000, fallback: 15 })}<span className="ab-muted">秒</span></Row>
             <Row label="同一个词不重复查" hint="这么多秒内同一个关键词直接复用上次结果，不再打一次检索、也不占上面的次数（群里同一个问题常被几个人连着问）。0 = 每次都重新查">{f.num('group.webQa.cacheSeconds', { min: 0, max: 300, fallback: 60 })}<span className="ab-muted">秒</span></Row>

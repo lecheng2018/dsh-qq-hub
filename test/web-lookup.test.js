@@ -5,7 +5,7 @@
 //      硬依赖（旧宿主/无 web 服务的宿主会让整个 qq-hub INACTIVE）；
 //   ② enabled=false 或 QQHUB_GROUP_WEB_QA=off 时**不挂工具也不注规则**（零无意义 tool call）；
 //      开启后按工具名常挂（不按轮动态增删，保 KV Cache）；
-//   ③ 闸门在 execute 内部：每群每小时 perHour、单回合 1 次（turn/end 后解锁）、AbortSignal 超时；
+//   ③ 闸门在 execute 内部：每群每小时 perHour、单回合 perTurn 次已发起请求、AbortSignal 超时；
 //   ④ query 先清洗再截断 ≤120 字，绝不把整段群聊流水外传；
 //   ⑤ 底座缺失 / searchReady=false / WebError → 快速降级成人话，不抛给回合。
 import test from 'node:test'
@@ -20,6 +20,7 @@ import { createModules } from '../src/core/modules.js'
 import { createModularCore } from '../src/host/modular-core.js'
 import { createReplyDelivery } from '../src/chat/reply-delivery.js'
 import { createLookupTurns } from '../src/modules/web-lookup/turn-evidence.js'
+import { createLookupStats } from '../src/modules/web-lookup/stats.js'
 import { createFakeDsh } from './helpers/fake-dsh.js'
 
 const noop = () => {}
@@ -27,7 +28,8 @@ const log = { info: noop, warn: noop, debug: noop, error: noop, child: () => log
 const ROOT = join(import.meta.dirname, '..')
 
 /** 最小 api 桩：真跑模块 setup()，捕获工具提供者 / 规则 / 上下文。 */
-function loadModule({ cfg, web, hub = {}, envKeep = false } = {}) {
+function loadModule({ cfg, web, hub = {}, ask, envKeep = false } = {}) {
+  const disposers = []
   const tools = []
   const rules = []
   const contexts = []
@@ -39,6 +41,8 @@ function loadModule({ cfg, web, hub = {}, envKeep = false } = {}) {
     core: { hub: { modelFor: () => ({ provider: 'minimax', model: 'm-mix' }), ...hub }, onebot: { call: async () => ({}) }, http: { body: async (req) => (req && req.body) || {} } },
     dsh: { get: (name) => (name === 'web' ? web : null), on: (name, fn) => { listeners.set(name, fn); return () => listeners.delete(name) } },
     config: () => cfg,
+    ask: ask || (async () => '学生认证资格需要看官方说明'),
+    onDispose: (fn) => disposers.push(fn),
     log,
     tool: (fn) => tools.push(fn),
     rule: (fn) => rules.push(fn),
@@ -83,6 +87,7 @@ function loadModule({ cfg, web, hub = {}, envKeep = false } = {}) {
       return cur
     },
     offs,
+    dispose: () => disposers.splice(0).reverse().forEach((fn) => fn()),
     envKeep,
   }
 }
@@ -200,13 +205,20 @@ test('④ query 清洗并截断到 ≤120 字（不把整段群聊流水外传�
   const flood = Array.from({ length: 40 }, (_, i) => `群友${i}：这一句是水群流水第 ${i} 条`).join('\n')
   m.emitTurnEnd()
   m.start(2)
-  await m.tool.execute({ query: flood }, {})
+  const privateResult = await m.tool.execute({ query: flood }, {})
+  assert.equal(privateResult.code, 'privacy', '群聊流水不得外传')
+  assert.equal(seen.length, 0)
+  const longPublic = 'OpenAI latest model release notes ' + 'public information '.repeat(20)
+  const publicResult = await m.tool.execute({ query: longPublic }, {})
+  assert.equal(publicResult.code, 'empty')
   assert.equal(seen.length, 1)
   assert.ok(seen[0].length <= 120, `query 必须截断到 120 字以内，实际 ${seen[0].length}`)
-  assert.equal(/\s/.test(seen[0].trim()), true)
   assert.equal(sanitizeLookupQuery('   很多   空格\n换行  '), '很多 空格 换行', '空白折叠成单空格')
   assert.equal(sanitizeLookupQuery(''), '')
   assert.equal(sanitizeLookupQuery(null), '')
+  assert.equal(sanitizeLookupQuery('账号政策公开说明'), '账号政策公开说明')
+  assert.equal(sanitizeLookupQuery('api_key=secret-value'), '')
+  assert.equal(sanitizeLookupQuery('邮箱 test@example.com'), '')
 })
 
 test('③ maxResults=8 与当前会话 llmProvider 一起透传给底座', async () => {
@@ -345,9 +357,20 @@ test('⑧ 兼容旧形状：裸数组与 results/items/data 仍然认', () => {
 function fenceLookupResultsSafe(x) { return fenceLookupResults(x) }
 
 // ---------- ⑥ 装配点（「模块写好了但没接进生产装配」是老病，这里追到真链路） ----------
-async function pipelineFixture({ webQa, web }) {
+async function pipelineFixture({ webQa, web, brain, modelAnswer } = {}) {
   const seen = []
-  const fake = createFakeDsh({ brain: async ({ text, toolNames }) => { seen.push({ text, toolNames: toolNames || [] }); return '好' } })
+  const sent = []
+  let answer = '好'
+  const fake = createFakeDsh({ brain: async (input) => {
+    seen.push({ text: input.text, toolNames: input.toolNames || [] })
+    if (brain) return brain(input)
+    const info = input.text.match(/(?:上一条群聊消息|之前在聊|\[1\])[\s\S]{0,280}/i)?.[0] || input.text
+    if (/Gemini[\s\S]{0,100}(?:学生|认证|资格)|学生[\s\S]{0,100}(?:Gemini|认证|资格)/i.test(info) && input.toolNames.includes(LOOKUP_TOOL)) {
+      const result = await input.callTool(LOOKUP_TOOL, { query: 'Google Gemini student verification eligibility expiration official support' })
+      answer = result.ok ? '学生资格会不会失效要看官方条款，具体判定我再看看。' : '我没研究过这个机制，不瞎编'
+    }
+    return answer
+  } })
   const cfg = {
     enabled: true, dryRun: false, botQQ: '20000002', /* pii-scan:ignore 测试假号 */ ownerQQ: '10000001', /* pii-scan:ignore 测试假号 */
     allow: { private: ['10000001'], groups: ['777'] }, /* pii-scan:ignore 测试假号 */
@@ -359,15 +382,13 @@ async function pipelineFixture({ webQa, web }) {
     reply: {},
   }
   const dshCtx = {
-    effect: (fn) => { try { fn?.() } catch {}; return () => {} },
-    on: () => () => {},
-    webServer: { register: () => () => {} },
-    get: (name) => (name === 'web' ? web : null),
+    ...fake.ctx,
+    get: (name) => (name === 'web' ? web : fake.ctx.get(name)),
     logger: log,
   }
   const mods = createModules({
     ctx: dshCtx,
-    core: { hub: {}, onebot: { call: async () => ({}) }, logger: log },
+    core: { ask: modelAnswer || (async () => { throw new Error('fixture_missing_model_answer') }), hub: {}, onebot: { call: async () => ({}) }, logger: log },
     getConfig: () => cfg,
     setConfig: () => {},
     logger: log,
@@ -377,8 +398,13 @@ async function pipelineFixture({ webQa, web }) {
   await mods.boot()
   const core = createModularCore({
     dsh: fake.ctx,
-    onebot: { async call() { return { message_id: 1 } } },
-    mods: { contextFor: async () => '', commands: () => [], use: () => null, emit: () => {} },
+    onebot: { async call(action, params) { if (action === 'send_group_msg') sent.push(params); return { message_id: sent.length || 1 } } },
+    mods,
+    moduleHooks: {
+      prompt: (content, info) => mods.filter('prompt', content, info),
+      reply: (text, info) => mods.filter('reply', text, info),
+      groupResult: (result) => mods.emit('group/result', result),
+    },
     getConfig: () => cfg,
     logger: log,
     log,
@@ -391,7 +417,7 @@ async function pipelineFixture({ webQa, web }) {
     sender: { user_id: Number(uid), nickname: '群友' }, /* pii-scan:ignore 测试假号 */
     message: at ? [{ type: 'at', data: { qq: 20000002 } }, { type: 'text', data: { text: ' ' + text } }] : [{ type: 'text', data: { text } }], /* pii-scan:ignore 测试假号 */
   })
-  return { core, fake, mods, seen, grp, cfg }
+  return { core, fake, mods, seen, sent, grp, cfg }
 }
 
 test('⑥ 模块登记进 BUILTINS，且真实链路里只有 enabled 才把工具挂到群会话', async () => {
@@ -435,6 +461,100 @@ test('⑥ 模块登记进 BUILTINS，且真实链路里只有 enabled 才把工�
     else process.env.DSH_QQ_HUB_DATA_DIR = prev
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('活动证据保留完整主回合超时，结束证据五分钟清理并中止 controller', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 })
+  const turns = createLookupTurns()
+  const record = turns.begin('long', 'group:long', 'hub-long', 600_000)
+  record.queries.add('public query')
+  turns.observe({ id: 'long' }, { type: 'turn/start', data: { turn: 1 } })
+  t.mock.timers.tick(5 * 60_000 + 1)
+  assert.equal(turns.active(record), true, '主模型静默超过旧五分钟窗口仍保留')
+  turns.observe({ id: 'long' }, { type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: 'answer' }] } } })
+  turns.observe({ id: 'long' }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  const recovery = { chatId: 'group:long', turnId: 'hub-long', sessionId: 'long' }
+  t.mock.timers.tick(5 * 60_000 - 1)
+  assert.equal(turns.forRecovery(recovery), record, '结束证据在五分钟前仍保留')
+  t.mock.timers.tick(1)
+  assert.equal(turns.forRecovery(recovery), null, '结束证据到五分钟后清理')
+  assert.equal(record.controller.signal.aborted, true)
+  turns.dispose()
+})
+
+test('失败的已发起 search 消耗小时和单轮次数', async () => {
+  let calls = 0
+  const m = loadModule({
+    cfg: cfgWith({ enabled: true, perHour: 2, perTurn: 3, cacheSeconds: 0 }),
+    web: OK_WEB({ search: async () => { calls++; throw Object.assign(new Error('unavailable'), { code: 'ECONNRESET' }) } }),
+  })
+  assert.equal((await m.tool.execute({ query: 'first public query' })).code, 'network')
+  assert.equal((await m.tool.execute({ query: 'second public query' })).code, 'network')
+  assert.equal((await m.tool.execute({ query: 'third public query' })).code, 'quota')
+  assert.equal(calls, 2, '失败请求不得突破 perHour')
+  m.dispose()
+  const limited = loadModule({
+    cfg: cfgWith({ enabled: true, perHour: 6, perTurn: 1, cacheSeconds: 0 }),
+    web: OK_WEB({ search: async () => { throw new Error('unavailable') } }),
+  })
+  assert.equal((await limited.tool.execute({ query: 'first public query' })).code, 'network')
+  assert.equal((await limited.tool.execute({ query: 'second public query' })).code, 'perTurn')
+  limited.dispose()
+})
+
+test('查询隐私固定失败码且 web.search 从未收到私密输入', async () => {
+  const seen = []
+  const m = loadModule({
+    cfg: cfgWith({ enabled: true, perHour: 6, perTurn: 3 }),
+    web: OK_WEB({ search: async (args) => { seen.push(args.query); return { sources: [], truncated: false } } }),
+  })
+  for (const query of [
+    '联系 test@example.com',
+    '打开 https://example.com/path?token=abc123',
+    '验证码 13800138000',
+    '账号密码=abc123secret',
+    '2026-12-22 13800138000 群友：今晚开黑',
+    '群友1：在吗\n群友2：在',
+    '公开产品查询 ' + 'keyword '.repeat(20) + 'test@example.com',
+    '号码 ' + '1'.repeat(9),
+  ]) assert.equal((await m.tool.execute({ query })).code, 'privacy', query)
+  assert.equal((await m.tool.execute({ query: '公开账号政策怎么规定' })).ok, true)
+  assert.deepEqual(seen, ['公开账号政策怎么规定'])
+  m.dispose()
+})
+
+test('试搜探活和搜索都收到 lifetime/timeout AbortSignal', async () => {
+  let readySignal, searchSignal
+  const m = loadModule({
+    cfg: cfgWith({ enabled: true, timeoutMs: 15000 }),
+    web: OK_WEB({
+      searchReady: async (_provider, signal) => { readySignal = signal; return true },
+      search: async (_args, signal) => { searchSignal = signal; return { sources: [], truncated: false } },
+    }),
+  })
+  await m.routes.get('/web-lookup/test').handler({ body: { query: 'public test' } })
+  assert.ok(readySignal instanceof AbortSignal)
+  assert.ok(searchSignal instanceof AbortSignal)
+  m.dispose()
+  assert.equal(readySignal.aborted, true)
+  assert.equal(searchSignal.aborted, true)
+})
+
+test('统计重复 begin 幂等，finish 先结算在途搜索计时', () => {
+  let now = 100
+  const stats = createLookupStats(() => now)
+  const first = { chatId: 'group:123456', turnId: 'same', plan: { query: 'public' }, searchTimers: new Set() }
+  stats.begin(first)
+  const timer = { started: now, settled: false, settle() { this.settled = true; first.counts.searchMs += now - this.started } }
+  first.searchTimers.add(timer)
+  now = 180
+  const current = { chatId: first.chatId, turnId: first.turnId, plan: first.plan, searchTimers: new Set() }
+  stats.begin(current)
+  assert.equal(current.counts, first.counts)
+  assert.equal(current.counts.eligible, 1)
+  stats.finish({ chatId: first.chatId, turnId: first.turnId })
+  assert.equal(stats.snapshot().total.turns, 1)
+  assert.equal(stats.snapshot().total.searchMs, 80)
 })
 
 test('结束后的迟到工具调用不检索，也不消耗小时预算', async () => {
@@ -653,6 +773,17 @@ test('回合证据按 session/chat 隔离，忽略旧 turn 事件，reply 仅消
   turns.observe({ id: 's2' }, { type: 'turn/end', data: { turn: 3, reason: { kind: 'completed' } } })
   assert.equal(turns.take({ chatId: 'group:2' }, 'a paraphrase ending in answer'), null, '旧宿主无 turn ID 时必须正文全等')
   assert.equal(turns.take({ chatId: 'group:2' }, 'answer'), legacy)
+  const ended = turns.begin('s3', 'group:3', 'hub-3', 600_000)
+  ended.plan = { query: 'public query' }
+  const controller = ended.controller
+  turns.observe({ id: 's3' }, { type: 'turn/start', data: { turn: 1 } })
+  turns.observe({ id: 's3' }, { type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: 'finished' }] } } })
+  turns.observe({ id: 's3' }, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  assert.ok(turns.forRecovery({ chatId: 'group:3', turnId: 'hub-3', sessionId: 's3' }))
+  assert.equal(controller.signal.aborted, false)
+  turns.finish({ chatId: 'group:3', turnId: 'hub-3' })
+  assert.equal(controller.signal.aborted, true, '结束清理关闭并中止 controller')
+
   turns.dispose()
 })
 
@@ -848,4 +979,115 @@ test('⑬ cacheSeconds 归一化：默认 60，范围 0~300', async () => {
   assert.equal(normalize({ group: { webQa: { cacheSeconds: 0 } } }).group.webQa.cacheSeconds, 0)
   assert.equal(normalize({ group: { webQa: { cacheSeconds: 999 } } }).group.webQa.cacheSeconds, 300)
   assert.equal(normalize({ group: { webQa: { cacheSeconds: -3 } } }).group.webQa.cacheSeconds, 0)
+})
+
+
+test('群真实回合：均衡档短追问先检索，积极档单次补救后实际发送', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'web-lookup-intent-'))
+  const prev = process.env.DSH_QQ_HUB_DATA_DIR
+  process.env.DSH_QQ_HUB_DATA_DIR = dir
+  try {
+    for (const mode of ['balanced', 'proactive']) {
+      const queries = []
+      const asks = []
+      const web = OK_WEB({ search: async ({ query }) => {
+        queries.push(query)
+        return { sources: [{ title: 'Google Gemini student offer', url: 'https://example.com/support', snippet: '学生优惠需要满足资格条件，资格有效期以官方条款为准。' }] }
+      } })
+      const f = await pipelineFixture({
+        webQa: { enabled: true, mode, perHour: 1, perTurn: 2 },
+        brain: mode === 'proactive' ? async () => '具体机制没研究过 不瞎编' : undefined,
+        web,
+        modelAnswer: async (input) => { asks.push(input); return '学生优惠需要满足资格条件，具体有效期看官方条款。' },
+      })
+      try {
+        assert.equal(typeof f.mods.use('web-lookup').recover, 'function')
+        await f.core.dispatchLegacyEventSettled(f.grp(9101, '555', 'Google Gemini 学生认证'))
+        await f.core.dispatchLegacyEventSettled(f.grp(9102, '555', '啊，咋掉的，我了解一下', true))
+        assert.ok(f.seen.some(({ text }) => text.includes('本轮查证提醒')), JSON.stringify(f.seen))
+        assert.equal(queries.length, 1, mode)
+        assert.equal(queries[0], 'Google Gemini student verification eligibility expiration official support')
+        assert.ok(f.sent.length > 0, mode + ' 应实际投递')
+        const status = await f.mods.handle('/qq-hub/api/web-lookup/status', {})
+        if (mode === 'proactive') {
+          assert.equal(asks.length, 1)
+          assert.ok(f.sent.some(({ message }) => JSON.stringify(message).includes('具体有效期看官方条款')))
+          assert.doesNotMatch(asks[0].text, /555|咋掉的/)
+          assert.equal(status.stats.total.recoveries, 1)
+          assert.equal(status.stats.total.corrected, 1)
+        } else {
+          assert.equal(asks.length, 0)
+          assert.equal(status.stats.total.calls, 1)
+        }
+        assert.equal(status.stats.total.covered, 1)
+        assert.doesNotMatch(JSON.stringify(status.stats), /group:777|咋掉的/)
+      } finally { await f.core.dispose(); f.mods.dispose(); f.fake.dispose() }
+    }
+  } finally {
+    if (prev === undefined) delete process.env.DSH_QQ_HUB_DATA_DIR
+    else process.env.DSH_QQ_HUB_DATA_DIR = prev
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('小时额度在探活前预占，未就绪释放，取消立即中止且迟到结果不缓存', async () => {
+  let ready, entered, resolveSearch
+  const started = new Promise((resolve) => { entered = resolve })
+  const gate = new Promise((resolve) => { ready = resolve })
+  let calls = 0
+  let readyCount = 0
+  const m = loadModule({
+    cfg: cfgWith({ enabled: true, perHour: 1, perTurn: 3 }),
+    web: OK_WEB({
+      searchReady: () => ++readyCount === 1 ? gate : true,
+      search: (_args, signal) => {
+        calls++
+        assert.equal(signal.aborted, false)
+        entered(signal)
+        return new Promise((resolve) => { resolveSearch = resolve })
+      },
+    }),
+  })
+  try {
+    const first = m.tool.execute({ query: 'first' })
+    assert.equal((await m.tool.execute({ query: 'second' })).code, 'quota')
+    ready(false)
+    assert.equal((await first).code, 'ready')
+    const second = m.tool.execute({ query: 'second' })
+    const signal = await started
+    m.sessionEvent('turn/cancel', { turn: 1 })
+    assert.equal(signal.aborted, true)
+    assert.equal((await second).code, 'closed')
+    resolveSearch({ sources: [{ title: 'stale', url: 'https://example.com/stale' }] })
+    await Promise.resolve()
+    const status = await m.routes.get('/web-lookup/status').handler({})
+    assert.equal(status.cacheSize, 0)
+    assert.equal(calls, 1)
+    m.start(2)
+    assert.equal((await m.tool.execute({ query: 'after cancelled search' })).code, 'quota', '已发起后取消仍占小时次数')
+  } finally { m.dispose() }
+})
+
+test('积极补救只执行一次，取消和热卸载均丢弃迟到重写', async () => {
+  for (const finish of ['cancel', 'dispose']) {
+    let started, release
+    const entered = new Promise((resolve) => { started = resolve })
+    const pending = new Promise((resolve) => { release = resolve })
+    const cfg = { ...cfgWith({ enabled: true, mode: 'proactive', perHour: 6 }), enabled: true, allow: { groups: ['777'] } }
+    const m = loadModule({ cfg, web: OK_WEB(), ask: async () => { started(); return pending } })
+    const controller = new AbortController()
+    const chat = { kind: 'group', groupId: '777', chatId: 'group:777', userId: '555' }
+    const info = { chat, chatId: chat.chatId, sessionId: 's1', turnId: 'recovery', remainingMs: 15000, signal: controller.signal }
+    try {
+      m.start(2, { turnId: info.turnId, groupQuestion: { text: 'Gemini 学生认证会不会掉' } })
+      m.complete('具体机制没研究过 不瞎编', 2)
+      const recovery = m.offs.recover('具体机制没研究过 不瞎编', info)
+      await entered
+      assert.equal(await m.offs.recover('具体机制没研究过 不瞎编', info), undefined)
+      if (finish === 'cancel') controller.abort()
+      else m.dispose()
+      release('学生优惠取决于资格条件')
+      assert.equal(await recovery, undefined, finish)
+    } finally { m.dispose() }
+  }
 })

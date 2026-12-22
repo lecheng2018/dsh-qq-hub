@@ -270,6 +270,9 @@ function normalizeGroup(c) {
   // M3：群只读联网检索（默认关；次数 0~60/小时，超时 3~60 秒）
   if (!isObj(g.webQa)) g.webQa = {}
   g.webQa.enabled = bool(g.webQa.enabled, false)
+  g.webQa.mode = ['conservative', 'balanced', 'proactive'].includes(g.webQa.mode) ? g.webQa.mode : 'balanced'
+  g.webQa.contextAware = bool(g.webQa.contextAware, true)
+  g.webQa.retryOnUncertainty = bool(g.webQa.retryOnUncertainty, true)
   g.webQa.perHour = Math.round(num(g.webQa.perHour, 6, 0, 60))
   g.webQa.perTurn = Math.round(num(g.webQa.perTurn, 2, 1, 3))
   g.webQa.timeoutMs = Math.round(num(g.webQa.timeoutMs, 15000, 3000, 60000))

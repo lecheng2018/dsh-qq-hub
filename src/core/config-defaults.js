@@ -202,6 +202,9 @@ export const DEFAULTS_RAW = {
     // 检索底座运行时探测 DSH 的 web 服务（不写进 host.js 的 inject 硬依赖）。
     webQa: {
       enabled: false,
+      mode: 'balanced',
+      contextAware: true,
+      retryOnUncertainty: true, // 仅积极模式生效
       perHour: 6,
       perTurn: 2,
       timeoutMs: 15000,
