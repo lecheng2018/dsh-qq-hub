@@ -83,12 +83,12 @@ export function createGroupQuota({ getConfig = () => ({}), now = Date.now, sleep
    * @param {(payload?:any)=>Promise<any>} doSend 真正发送的函数（返回非空 = 成功）
    * @returns {Promise<{ok:boolean, result?:any, waitedMs:number, retries:number, error?:Error}>}
    */
-  function send(groupId, doSend) {
+  function send(groupId, doSend, beforeSend) {
     const gid = String(groupId || '')
-    return serialized(gid, () => sendInner(gid, doSend))
+    return serialized(gid, () => sendInner(gid, doSend, beforeSend))
   }
 
-  async function sendInner(gid, doSend) {
+  async function sendInner(gid, doSend, beforeSend) {
     const cfg = cfgOf()
     let waitedMs = 0
     let retries = 0
@@ -109,6 +109,11 @@ export function createGroupQuota({ getConfig = () => ({}), now = Date.now, sleep
       }
     }
     for (;;) {
+      try {
+        await beforeSend?.()
+      } catch (error) {
+        return { ok: false, waitedMs, retries, error }
+      }
       try {
         const result = await doSend()
         // prune 在窗口为空时会删掉 Map 条目并返回一个游离数组，直接 push 会丢记账。

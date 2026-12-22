@@ -48,21 +48,38 @@ export default {
   setup(api, { fetchAvatar, ask } = {}) {
     const { hub, onebot } = api.core
     const reader = createQqProfile({ getConfig: api.config, onebot, dsh: api.dsh, log: api.log, fetchAvatar, ask })
-    api.onDispose(reader.dispose)
+    let disposed = false
+    let initialBotQQ = String(api.config().botQQ || '')
+    let initialOwnerQQ = String(api.config().ownerQQ || '')
+    api.onDispose(() => { disposed = true; reader.dispose() })
     api.rule((kind) => kind === 'private' ? '主人谈到你自己的 QQ 昵称、个性签名或头像时，可以主动用 qq_get_profile 查看当前资料，不必等主人明确说“查询”。例如“你现在叫什么”“签名是什么”“喜欢这个头像吗”。问头像画面时传 view_avatar=true，依据本次头像附件和描述回答；查不到就如实说明，不凭旧聊天记录猜。主人明确说“把现在头像发出来”“发你的头像给我”时，用 qq_send_avatar 直接发送，不必先识图；只有工具报告 sent=true 才能说发出去了，成功后不要再用链接或 Markdown 重复发图。查询不会发送图片或修改资料；普通无关聊天无需查询。' : '')
     // 统一套路：dryRun 只说不做；执行前再按最新配置查一遍权限
     const guarded = (key, chat, sessionId, run) => async (args) => {
-      const cfg = api.config()
-      const p = profilePermits(cfg, key, chat, hub.turnSendersAllOwner(sessionId))
-      if (!p.ok) return p
-      return run(args, cfg)
+      const recheck = () => {
+        if (disposed) return { ok: false, message: '资料模块已关闭或卸载' }
+        const cfg = api.config()
+        if (String(cfg.botQQ || '') !== String(initialBotQQ || '')) return { ok: false, message: '机器人 QQ 已变化，未修改 QQ 资料' }
+        if (String(cfg.ownerQQ || '') !== String(initialOwnerQQ || '')) return { ok: false, message: '主人 QQ 已变化，未修改 QQ 资料' }
+        const permission = profilePermits(cfg, key, chat, hub.turnSendersAllOwner(sessionId))
+        if (!permission.ok) return permission
+        if (key === 'qqAvatar' && (!cfg.enabled || cfg.dryRun || cfg.debug)) {
+          return { ok: false, message: '插件总开关已关闭，试运行或调试模式下不会修改 QQ 头像' }
+        }
+        return { ok: true, cfg }
+      }
+      const current = recheck()
+      if (!current.ok) return current
+      return run(args, current.cfg, recheck)
     }
 
     /** 真正换头像：图先压到 QQ 能收下，再依次试 base64、临时文件（网关可能不在同一台机器）。 */
-    const applyAvatar = async (buf, c, okMessage) => {
+    const applyAvatar = async (buf, c, okMessage, recheck) => {
       const small = await smallerForAvatar(buf, c)
       if (!small) return { ok: false, message: `这张图太大（${Math.round(buf.length / 1024)} KB），换头像最多 2 MB，本机也没有 ffmpeg / sharp 可以缩小 —— 先裁小一点再试` }
-      if (c.dryRun) return { ok: true, message: `试运行：本来要换 QQ 头像（图片 ${Math.round(small.length / 1024)} KB）` }
+      const latest = recheck()
+      if (!latest.ok) return latest
+      if (!latest.cfg.enabled) return { ok: false, message: '插件总开关已关闭，未修改 QQ 头像' }
+      if (latest.cfg.dryRun || latest.cfg.debug) return { ok: true, message: `试运行或调试模式：本来要换 QQ 头像（图片 ${Math.round(small.length / 1024)} KB）` }
       const tmpDir = api.dataDir('tmp')
       const tmp = join(tmpDir, `avatar-${process.pid}-${Date.now()}.jpg`)
       let lastError = null
@@ -70,6 +87,10 @@ export default {
         mkdirSync(tmpDir, { recursive: true })
         writeFileSync(tmp, small)
         for (const file of [`base64://${small.toString('base64')}`, tmp]) {
+          const current = recheck()
+          if (!current.ok) return current
+          if (!current.cfg.enabled) return { ok: false, message: '插件总开关已关闭，未修改 QQ 头像' }
+          if (current.cfg.dryRun || current.cfg.debug) return { ok: true, message: '已切换到试运行或调试模式，未修改 QQ 头像' }
           try {
             await onebot.call('set_qq_avatar', { file }, { timeoutMs: 30000 })
             return { ok: true, message: okMessage }
@@ -111,12 +132,14 @@ export default {
             if (!allowed()) throw new Error('只有主人 QQ 私聊时才能发送我的 QQ 头像')
             const ready = () => {
               reader.assertCurrent(String(api.config().botQQ || ''))
+              if (String(api.config().ownerQQ || '') !== String(initialOwnerQQ || '')) throw new Error('主人 QQ 已变化，未发送头像')
               if (!api.config().enabled) throw new Error('插件总开关已关闭，未发送头像')
               return api.config().dryRun || api.config().debug
             }
             if (ready()) return { ok: true, sent: false, simulated: true, message: '试运行或调试模式：不会真实发送 QQ 头像' }
             const avatar = await reader.avatar()
             reader.assertCurrent(avatar.qq)
+            if (String(api.config().ownerQQ || '') !== String(initialOwnerQQ || '')) throw new Error('主人 QQ 已变化，未发送头像')
             if (!allowed()) throw new Error('主人身份已变化，未发送头像')
             if (ready()) return { ok: true, sent: false, simulated: true, message: '已切换到试运行或调试模式，未发送头像' }
             const sent = await hub.sendSegments(chat.chatId, [{ type: 'image', data: { file: 'base64://' + avatar.bytes.toString('base64') } }], '[当前 QQ 头像]')
@@ -134,11 +157,13 @@ export default {
         description: `改你自己的 QQ 昵称（最多 ${NICK_MAX} 字）。有人让你改名时用。`,
         properties: { name: str('新昵称') },
         required: ['name'],
-        execute: guarded('qqNickname', chat, sessionId, async ({ name }, c) => {
+        execute: guarded('qqNickname', chat, sessionId, async ({ name }, c, recheck) => {
           const nick = String(name || '').trim()
           if (!nick) return { ok: false, message: '昵称不能是空的' }
           if ([...nick].length > NICK_MAX) return { ok: false, message: `昵称最多 ${NICK_MAX} 个字` }
-          if (c.dryRun) return { ok: true, message: `试运行：本来要把 QQ 昵称改成：${nick}` }
+          const current = recheck()
+          if (!current.ok) return current
+          if (current.cfg.dryRun) return { ok: true, message: `试运行：本来要把 QQ 昵称改成：${nick}` }
           await onebot.call('set_qq_profile', { nickname: nick }, { timeoutMs: 15000 })
           return { ok: true, message: `QQ 昵称改好了：${nick}` }
         }),
@@ -148,11 +173,13 @@ export default {
         description: `改你自己的 QQ 个性签名（最多 ${SIGN_MAX} 字）。有人让你改签名时用。`,
         properties: { text: str('新签名') },
         required: ['text'],
-        execute: guarded('qqSignature', chat, sessionId, async ({ text }, c) => {
+        execute: guarded('qqSignature', chat, sessionId, async ({ text }, c, recheck) => {
           const sign = String(text || '').trim()
           if (!sign) return { ok: false, message: '签名不能是空的' }
           if ([...sign].length > SIGN_MAX) return { ok: false, message: `签名最多 ${SIGN_MAX} 个字` }
-          if (c.dryRun) return { ok: true, message: `试运行：本来要把 QQ 签名改成：${sign}` }
+          const current = recheck()
+          if (!current.ok) return current
+          if (current.cfg.dryRun) return { ok: true, message: `试运行：本来要把 QQ 签名改成：${sign}` }
           await onebot.call('set_self_longnick', { longNick: sign }, { timeoutMs: 15000 })
           return { ok: true, message: `QQ 签名改好了：${sign}` }
         }),
@@ -162,12 +189,14 @@ export default {
         description: '换你自己的 QQ 头像。image 填图片网址；主人刚发来一张图、说「用我刚才发的 / 刚才那张」换头像时，填 last（不是画作编号）；填「画作 #1」才是用你自己画的那张（画完时会告诉你编号）。图太大会自动缩小。',
         properties: { image: str('图片网址（http/https）／last（刚才那张图）／画作编号（如 #1）') },
         required: ['image'],
-        execute: guarded('qqAvatar', chat, sessionId, async ({ image }, c) => {
+        execute: guarded('qqAvatar', chat, sessionId, async ({ image }, c, recheck) => {
           const chatId = hub.chatOfSession(sessionId) || chat.chatId
           const raw = String(image || '').trim()
           // ① 刚才那张图（别人发来的）：直接拿图片字节 —— 不再依赖 QQ 图片链接能不能被网关拉到。
           // ⚠ 这里必须排在画作前面：'last' 是「别人发的图」，不能被她自己的画作别名抢走。
           if (!raw || /^(last|刚才|上一张|最近)/i.test(raw)) {
+            const current = recheck()
+            if (!current.ok) return current
             const list = hub.recentMedia(chatId)
             const pick = list.filter((x) => !x.sticker).at(-1) || list.at(-1)
             if (!pick) return { ok: false, message: '最近半小时这个聊天里没人发过图片，先把图发过来' }
@@ -177,7 +206,7 @@ export default {
             } catch (error) {
               return { ok: false, message: '这张图我拿不到：' + error.message }
             }
-            return applyAvatar(buf, c, 'QQ 头像换好了（用刚才那张图）')
+            return applyAvatar(buf, c, 'QQ 头像换好了（用刚才那张图）', recheck)
           }
           // ② 显式网址：原样交给网关（.png 结尾的网址也是网址，不能被当成画作文件名）
           if (/^https?:\/\//i.test(raw)) {
@@ -192,14 +221,17 @@ export default {
             } catch (error) {
               return { ok: false, message: '这个头像网址不能用：' + error.message }
             }
-            if (c.dryRun) return { ok: true, message: `试运行：本来要把 QQ 头像换成：${src.file}` }
+            const beforeDownload = recheck()
+            if (!beforeDownload.ok) return beforeDownload
+            if (!beforeDownload.cfg.enabled) return { ok: false, message: '插件总开关已关闭，未修改 QQ 头像' }
+            if (beforeDownload.cfg.dryRun || beforeDownload.cfg.debug) return { ok: true, message: '试运行或调试模式：不会真实修改 QQ 头像' }
             let bytes
             try {
               bytes = await fetchImage(src.file, { maxBytes: 10 * 1024 * 1024, allowLocal: false, timeoutMs: 30_000 })
             } catch (error) {
               return { ok: false, message: '这个头像网址不能用：' + error.message }
             }
-            return applyAvatar(bytes, c, 'QQ 头像换好了（用这个网址的图）')
+            return applyAvatar(bytes, c, 'QQ 头像换好了（用这个网址的图）', recheck)
           }
           // ③ 自己画的图：只认「画作」「画作 #1」「#1」或完整文件名；绝对路径一律不认
           const paintingRef = /^画作/i.test(raw) ? (raw.replace(/^画作\s*[:：#]?\s*/i, '').trim() || '画作') : raw
@@ -218,7 +250,7 @@ export default {
             } catch (error) {
               return { ok: false, message: '这张画的文件读不到了：' + error.message }
             }
-            return applyAvatar(buf, c, 'QQ 头像换好了（用我自己画的那张）')
+            return applyAvatar(buf, c, 'QQ 头像换好了（用我自己画的那张）', recheck)
           }
           // ④ 其它（本地路径、base64 等）一律不收
           return { ok: false, message: '头像只能用网址图片、「刚才那张图」或「画作 #1」' }

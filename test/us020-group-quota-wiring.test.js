@@ -43,6 +43,19 @@ function fakeOnebot({ failTimes = 0, errMsg = '发送过于频繁（result=299�
   }
 }
 
+function deferredSleep(c) {
+  let begin
+  let resume
+  return {
+    begin: new Promise((resolve) => { begin = resolve }),
+    sleep: (ms) => new Promise((resolve) => {
+      resume = () => { c.advance(ms); resolve() }
+      begin()
+    }),
+    resume: () => resume?.(),
+  }
+}
+
 /** 把一个 delivery 塞进 outbox 并等结果。 */
 async function sendVia(outbox, chatKey, text) {
   const r = outbox.request({ chatKey, segments: [{ type: 'text', data: { text } }] })
@@ -84,6 +97,54 @@ test('被网关真拒一次后靠重试成功（不会静默丢）', async () =>
   const r = await sendVia(outbox, 'group:999', 'x')
   assert.equal(onebot.calls.length, 2, '应重试一次')
   assert.ok(r, '重试成功后应返回结果')
+})
+
+test('窗口等待期间 dryRun 打开后不调用 OneBot', async () => {
+  const onebot = fakeOnebot()
+  const cfg = makeCfg({ perMinute: 1, reserve: 0 })
+  const c = clock()
+  const sleep = deferredSleep(c)
+  const outbox = createSharedOutbox({ onebot, getConfig: () => cfg, log: { warn() {}, info() {} }, now: c.now, sleep: sleep.sleep })
+  await sendVia(outbox, 'group:999', 'first')
+  const queued = sendVia(outbox, 'group:999', 'second')
+  await sleep.begin
+  cfg.dryRun = true
+  sleep.resume()
+  const result = await queued
+  assert.equal(result.state, 'cancelled')
+  assert.equal(onebot.calls.length, 1)
+  assert.equal(outbox.ledger.queuedFor('group:999').length, 0)
+})
+
+test('窗口等待期间撤销群 allowlist 后不调用 OneBot', async () => {
+  const onebot = fakeOnebot()
+  const cfg = makeCfg({ perMinute: 1, reserve: 0 })
+  const c = clock()
+  const sleep = deferredSleep(c)
+  const outbox = createSharedOutbox({ onebot, getConfig: () => cfg, log: { warn() {}, info() {} }, now: c.now, sleep: sleep.sleep })
+  await sendVia(outbox, 'group:999', 'first')
+  const queued = sendVia(outbox, 'group:999', 'second')
+  await sleep.begin
+  cfg.allow.groups = []
+  sleep.resume()
+  const result = await queued
+  assert.equal(result.state, 'cancelled')
+  assert.equal(onebot.calls.length, 1)
+})
+
+test('完整发送载荷参与身份闸，即使台账摘要已截断', async () => {
+  const onebot = fakeOnebot()
+  const cfg = makeCfg()
+  cfg.security.identityGuard = { enabled: true, mode: 'block' }
+  const outbox = createSharedOutbox({ onebot, getConfig: () => cfg, log: { warn() {}, info() {} } })
+  const text = 'x'.repeat(2300) + ' 1000'
+  const request = outbox.request({ chatKey: 'group:999', segments: [{ type: 'text', data: { text } }] })
+  const deliveryId = outbox.ledger.queuedFor('group:999')[0].deliveryId
+  const result = await request
+  assert.equal(result.state, 'cancelled')
+  assert.equal(onebot.calls.length, 0)
+  const record = outbox.ledger.get(deliveryId)
+  assert.equal(record.segments[0].data.text.length, 2048)
 })
 
 test('配额关闭时完全直通', async () => {

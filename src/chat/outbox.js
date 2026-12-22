@@ -43,7 +43,26 @@ export { newDeliveryId }
  */
 const DEFAULT_MAX_PRIVATE_SOURCES = 500
 
-export function createOutbox({ send, ledger, authorize, dryRun, enabled, guard, currentTicket, maxPrivateSources = DEFAULT_MAX_PRIVATE_SOURCES } = {}) {
+function snapshotSegments(segments) {
+  return (Array.isArray(segments) ? segments : []).map((segment) => {
+    if (!segment || typeof segment !== 'object') return segment
+    return { ...segment, data: segment.data && typeof segment.data === 'object' ? { ...segment.data } : segment.data }
+  })
+}
+
+function snapshotParams(params) {
+  if (!params || typeof params !== 'object') return params
+  return { ...params, ...(Array.isArray(params.message) ? { message: snapshotSegments(params.message) } : {}) }
+}
+
+class OutboxPolicyError extends Error {
+  constructor(message, state = 'cancelled') {
+    super(message)
+    this.state = state
+  }
+}
+
+export function createOutbox({ send, ledger, authorize, dryRun, enabled, guard, currentTicket, maxPrivateSources = DEFAULT_MAX_PRIVATE_SOURCES, deferSending = false } = {}) {
   if (typeof send !== 'function') throw new TypeError('send 必须是函数')
   const book = ledger || createDeliveryLedger({})
   const privateSourceCap = Math.max(1, Math.floor(Number(maxPrivateSources) || DEFAULT_MAX_PRIVATE_SOURCES))
@@ -53,11 +72,48 @@ export function createOutbox({ send, ledger, authorize, dryRun, enabled, guard, 
   const pending = new Set()
   /** PR-1 直通模式登记：deliveryId -> {action, params, opts, receipt} */
   const passMap = new Map()
+  const payloadMap = new Map()
   // 临时会话（SnowLuma 能力补齐）：私聊 QQ → 最近一次临时会话的来源群。
   // 只有入站 ACL 放行的消息才登记（routeInboundCore 调 notePrivateSource）；
   // 回复私聊时带上 group_id，SnowLuma 才会送进临时会话。普通私聊不受影响。
   const privateSources = new Map()
   let disposed = false
+
+  async function checkPolicy(delivery, force) {
+    if (dryRun?.() === true) return 'dryRun'
+    if (!force && enabled && !enabled()) return '总开关关闭'
+    if (authorize) {
+      let ok = false
+      try { ok = await authorize(delivery) } catch {}
+      if (!ok) return 'authorize 拒绝'
+    }
+    if (dryRun?.() === true) return 'dryRun'
+    if (!force && enabled && !enabled()) return '总开关关闭'
+    if (guard) {
+      try {
+        const result = guard(delivery)
+        if (result?.ok === false) return `身份泄露闸：${result.message || ''}`
+      } catch {}
+    }
+    return ''
+  }
+
+  async function beforeSend(delivery, force) {
+    const latest = book.get(delivery.deliveryId)
+    if (!latest || !['queued', 'sending'].includes(latest.state) || disposed) {
+      throw new OutboxPolicyError('排队期间台账已变更或模块已卸载', latest?.state === 'sending' ? 'failed' : 'cancelled')
+    }
+    const reason = await checkPolicy(delivery, force)
+    const current = book.get(delivery.deliveryId)
+    if (!current || current.state !== latest.state || disposed) {
+      throw new OutboxPolicyError('发送等待期间台账已变更或模块已卸载', current?.state === 'sending' ? 'failed' : 'cancelled')
+    }
+    if (reason) throw new OutboxPolicyError(reason, current.state === 'sending' ? 'failed' : 'cancelled')
+    try { book.mark(delivery.deliveryId, 'sending') }
+    catch (error) { throw new OutboxPolicyError(`台账 sending 落盘失败，fail-closed 未实发：${error?.message || error}`, 'failed') }
+    const active = book.get(delivery.deliveryId)
+    if (!active || active.state !== 'sending' || disposed) throw new OutboxPolicyError('发送前台账已取消或模块已卸载', 'failed')
+  }
 
   /**
    * 预留一轮的「会话占用」：返回 ticket（本轮气泡串行用）+ release（本轮结束时放行）。
@@ -111,7 +167,14 @@ export function createOutbox({ send, ledger, authorize, dryRun, enabled, guard, 
       throw new TypeError('直通模式必须提供 params')
     }
     const deliveryId = String(req?.deliveryId || newDeliveryId())
-    if (passThrough) passMap.set(deliveryId, { action: req.action, params: req.params, opts: req.opts, receipt: req.receipt || 'required' })
+    const sendSegments = snapshotSegments(segments)
+    if (passThrough) {
+      const pass = { action: req.action, params: snapshotParams(req.params), opts: req.opts, receipt: req.receipt || 'required' }
+      passMap.set(deliveryId, pass)
+      payloadMap.set(deliveryId, pass.params.message)
+    } else {
+      payloadMap.set(deliveryId, sendSegments)
+    }
     // 同步登记台账：FIFO 顺序 = enqueue 顺序（台账落盘失败 fail-closed 直接抛出，不发送）
     let rec
     try {
@@ -120,18 +183,20 @@ export function createOutbox({ send, ledger, authorize, dryRun, enabled, guard, 
         chatKey,
         turnId: req?.turnId,
         sourceModuleId: req?.sourceModuleId,
-        segments,
+        segments: sendSegments,
         note: req.note,
         action: passThrough ? req.action : undefined,
       })
     } catch (error) {
       passMap.delete(deliveryId)
+      payloadMap.delete(deliveryId)
       throw error
     }
 
     // 按次试运行：调用方显式语义，不排队（无 await 在 enqueue 与链注册之间插入任何东西）
     if (req?.dryRun === true) {
       passMap.delete(deliveryId)
+      payloadMap.delete(deliveryId)
       book.mark(deliveryId, 'cancelled', { reason: 'dryRun' })
       return { state: 'cancelled', deliveryId, reason: 'dryRun' }
     }
@@ -152,6 +217,7 @@ export function createOutbox({ send, ledger, authorize, dryRun, enabled, guard, 
     const cleanup = () => {
       pending.delete(deliveryId)
       passMap.delete(deliveryId)
+      payloadMap.delete(deliveryId)
       if (chains.get(chatKey) === chain) chains.delete(chatKey)
     }
     chain.then(cleanup, cleanup)
@@ -181,7 +247,16 @@ export function createOutbox({ send, ledger, authorize, dryRun, enabled, guard, 
     }
 
     const passInfo = passMap.get(deliveryId)
-    const view = () => ({ ...current, action: passInfo?.action, params: passInfo?.params, note: current.note })
+    const view = () => {
+      const latest = book.get(deliveryId) || current
+      return {
+        ...latest,
+        segments: snapshotSegments(payloadMap.get(deliveryId)),
+        action: passInfo?.action,
+        params: snapshotParams(passInfo?.params),
+        note: latest.note,
+      }
+    }
 
     if (authorize) {
       let ok = false
@@ -193,6 +268,14 @@ export function createOutbox({ send, ledger, authorize, dryRun, enabled, guard, 
       if (!ok) {
         book.mark(deliveryId, 'cancelled', { reason: 'authorize 拒绝' })
         return { state: 'cancelled', deliveryId, reason: 'authorize 拒绝' }
+      }
+      if (dryRun?.() === true) {
+        book.mark(deliveryId, 'cancelled', { reason: 'dryRun' })
+        return { state: 'cancelled', deliveryId, reason: 'dryRun' }
+      }
+      if (!force && enabled && !enabled()) {
+        book.mark(deliveryId, 'cancelled', { reason: '总开关关闭' })
+        return { state: 'cancelled', deliveryId, reason: '总开关关闭' }
       }
       current = book.get(deliveryId)
       if (!current || current.state !== 'queued') {
@@ -211,16 +294,10 @@ export function createOutbox({ send, ledger, authorize, dryRun, enabled, guard, 
       } catch { /* 闸本身出错：legacy 同语义放行 */ }
     }
 
-    // 标记 sending：关键落盘失败时不发起物理发送。
-    try {
-      book.mark(deliveryId, 'sending')
-    } catch (error) {
-      return { state: 'failed', deliveryId, reason: `台账 sending 落盘失败，fail-closed 未实发：${error?.message || error}` }
-    }
-    const pass = passMap.get(deliveryId)
     let action, params, opts, receipt
+    const pass = passMap.get(deliveryId)
     if (pass) {
-      action = pass.action; params = pass.params; opts = pass.opts; receipt = pass.receipt
+      action = pass.action; params = snapshotParams(pass.params); opts = pass.opts; receipt = pass.receipt
     } else {
       const parsed = parseChatKey(chatKey)
       action = parsed.kind === 'group' ? 'send_group_msg' : 'send_private_msg'
@@ -230,31 +307,64 @@ export function createOutbox({ send, ledger, authorize, dryRun, enabled, guard, 
         privateSources.set(parsed.id, sourceGroupId)
       }
       params = parsed.kind === 'group'
-        ? { group_id: Number(parsed.id), message: req.segments }
-        : { user_id: Number(parsed.id), ...(sourceGroupId ? { group_id: Number(sourceGroupId) } : {}), message: req.segments }
+        ? { group_id: Number(parsed.id), message: snapshotSegments(payloadMap.get(deliveryId)) }
+        : { user_id: Number(parsed.id), ...(sourceGroupId ? { group_id: Number(sourceGroupId) } : {}), message: snapshotSegments(payloadMap.get(deliveryId)) }
       receipt = 'required'
+    }
+
+    if (deferSending) {
+      try {
+        const result = await send(action, params, opts, () => beforeSend(view(), force))
+        current = book.get(deliveryId)
+        if (!current || current.state !== 'sending') {
+          return { state: current?.state ?? 'cancelled', deliveryId, reason: current?.cancelReason || '发送前策略复核拒绝' }
+        }
+        return await recordSendResult(deliveryId, receipt, result)
+      } catch (error) {
+        if (error instanceof OutboxPolicyError) {
+          const existing = book.get(deliveryId)
+          const state = error.state === 'failed' && existing?.state === 'sending' ? 'failed' : 'cancelled'
+          if (existing && ['queued', 'sending'].includes(existing.state)) {
+            book.mark(deliveryId, state, { reason: error.message })
+          }
+          return { state, deliveryId, reason: error.message }
+        }
+        return await recordSendError(deliveryId, error)
+      }
+    }
+
+    try { book.mark(deliveryId, 'sending') }
+    catch (error) {
+      return { state: 'failed', deliveryId, reason: `台账 sending 落盘失败，fail-closed 未实发：${error?.message || error}` }
     }
     try {
       const result = await send(action, params, opts)
-      if (receipt !== 'optional' && (result?.messageId == null || result.messageId === '')) {
-        book.mark(deliveryId, 'unknown', { reason: '发送调用无异常但网关未回 messageId，不冒充 sent' })
-        return { state: 'unknown', deliveryId, reason: '网关未回 messageId' }
-      }
-      book.mark(deliveryId, 'sent', result?.messageId != null && result.messageId !== '' ? { gatewayMessageId: result.messageId } : {})
-      return {
-        state: 'sent',
-        deliveryId,
-        ...(result?.messageId != null && result.messageId !== '' ? { gatewayMessageId: String(result.messageId) } : {}),
-        ...(result?.raw !== undefined ? { raw: result.raw } : {}),
-      }
+      return await recordSendResult(deliveryId, receipt, result)
     } catch (error) {
-      if (error?.unknown === true) {
-        book.mark(deliveryId, 'unknown', { reason: String(error?.message || '发送结果未知') })
-        return { state: 'unknown', deliveryId, reason: String(error?.message || '发送结果未知') }
-      }
-      book.mark(deliveryId, 'failed', { reason: String(error?.message || error) })
-      return { state: 'failed', deliveryId, reason: String(error?.message || error) }
+      return await recordSendError(deliveryId, error)
     }
+  }
+
+  async function recordSendResult(deliveryId, receipt, result) {
+    if (receipt !== 'optional' && (result?.messageId == null || result.messageId === '')) {
+      book.mark(deliveryId, 'unknown', { reason: '发送调用无异常但网关未回 messageId，不冒充 sent' })
+      return { state: 'unknown', deliveryId, reason: '网关未回 messageId' }
+    }
+    book.mark(deliveryId, 'sent', result?.messageId != null && result.messageId !== '' ? { gatewayMessageId: result.messageId } : {})
+    return {
+      state: 'sent', deliveryId,
+      ...(result?.messageId != null && result.messageId !== '' ? { gatewayMessageId: String(result.messageId) } : {}),
+      ...(result?.raw !== undefined ? { raw: result.raw } : {}),
+    }
+  }
+
+  async function recordSendError(deliveryId, error) {
+    if (error?.unknown === true) {
+      book.mark(deliveryId, 'unknown', { reason: String(error?.message || '发送结果未知') })
+      return { state: 'unknown', deliveryId, reason: String(error?.message || '发送结果未知') }
+    }
+    book.mark(deliveryId, 'failed', { reason: String(error?.message || error) })
+    return { state: 'failed', deliveryId, reason: String(error?.message || error) }
   }
 
   /** 取消还在队列里的投递（已 sending/sent 的不可取消）。 */
@@ -281,8 +391,8 @@ export function createOutbox({ send, ledger, authorize, dryRun, enabled, guard, 
     }
     pending.clear()
     passMap.clear()
+    payloadMap.clear()
     chains.clear()
-    // 平时只追加 WAL，主快照可能落后；优雅关闭时压一次快照，保证磁盘与内存一致。
     try { book.flush?.() } catch { /* 快照失败不影响卸载 */ }
   }
 

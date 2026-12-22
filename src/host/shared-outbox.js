@@ -54,10 +54,13 @@ export function createSharedOutbox({ onebot, getConfig, log, ledgerFile, current
     ...(now ? { now } : {}),
   })
   const sendOnce = createOnebotOutboxAdapter({ onebot }).send
-  const send = async (action, params, opts) => {
-    if (action !== 'send_group_msg') return sendOnce(action, params, opts)
+  const send = async (action, params, opts, beforeSend) => {
+    if (action !== 'send_group_msg') {
+      await beforeSend?.()
+      return sendOnce(action, params, opts)
+    }
     const groupId = String(params?.group_id ?? '')
-    const r = await quota.send(groupId, () => sendOnce(action, params, opts))
+    const r = await quota.send(groupId, () => sendOnce(action, params, opts), beforeSend)
     if (r.ok) return r.result
     throw r.error
   }
@@ -69,11 +72,11 @@ export function createSharedOutbox({ onebot, getConfig, log, ledgerFile, current
       const cfg = getConfig()
       return checkAllowed(cfg, msgFromChatKey(delivery.chatKey)).allowed
     },
-    // truthy 语义与 legacy 一致（cfg.enabled 缺省按关处理？不——loadConfig 恒有默认值；保持 Boolean）
-    enabled: () => Boolean(getConfig().enabled),
     dryRun: () => Boolean(getConfig().dryRun),
     // 轮内（deliver 期间）的请求自动并入本轮链尾；不传就在轮内挂到本轮闸上 → 自锁
     ...(currentTicket ? { currentTicket } : {}),
+    enabled: () => Boolean(getConfig().enabled),
+    deferSending: true,
     guard: (delivery) => {
       const cfg = getConfig()
       const ig = cfg.security?.identityGuard || {}

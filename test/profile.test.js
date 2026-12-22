@@ -24,15 +24,18 @@ function setup(overrides = {}) {
     } } },
     core: {
       hub: { turnSendersAllOwner: () => allOwner, modelFor: () => overrides.model,
+        chatOfSession: () => ownerChat.chatId,
+        recentMedia: () => overrides.recentMedia || [],
         async sendSegments(chatId, message) {
           sends.push({ chatId, message })
           return overrides.sendSegments ? overrides.sendSegments(chatId, message) : { message_id: 55 }
         } },
       onebot: { async call(action, params, options) {
         calls.push({ action, params, options })
-        if (overrides.call) return overrides.call(action, params)
+        if (overrides.call && action !== 'get_image') return overrides.call(action, params)
         if (action === 'get_stranger_info') return { user_id: Number(BOT), ...state }
         if (action === 'get_login_info') return { user_id: Number(BOT), nickname: state.nickname }
+        if (action === 'get_image') return overrides.getImage ? overrides.getImage(params) : { url: 'https://example.com/image.png' }
         if (action === 'set_qq_profile') state.nickname = params.nickname
         if (action === 'set_self_longnick') state.long_nick = params.longNick
         return null
@@ -338,11 +341,19 @@ test('发送执行前重新校验主人、本轮身份及模块是否存活', as
   }
 })
 
-test('下载等待期间切换账号、主人、模式、模块或总开关，不继续发送', async () => {
-  for (const change of [(s) => s.set({ botQQ: '30000003' }), (s) => s.set({ ownerQQ: '30000003' }), (s) => s.mixed(), (s) => s.set({ debug: true }), (s) => s.set({ enabled: false }), (s) => s.dispose()]) {
+test('下载等待期间切换账号、主人、权限、模式、模块或总开关，不继续发送', async () => {
+  for (const change of [
+    (s) => s.set({ botQQ: '30000003' }),
+    (s) => s.set({ ownerQQ: '30000003' }),
+    (s) => s.mixed(),
+    (s) => s.set({ dryRun: true }),
+    (s) => s.set({ debug: true }),
+    (s) => s.set({ enabled: false }),
+    (s) => s.dispose(),
+  ]) {
     let release
     const waiting = new Promise((r) => { release = r })
-    const s = setup({ cfg: { enabled: true, dryRun: false }, fetchAvatar: () => waiting })
+  const s = setup({ cfg: { enabled: true, dryRun: false }, fetchAvatar: () => waiting })
     const work = s.tools().qq_send_avatar.execute({})
     assert.equal(s.downloads.length, 1)
     change(s); release(png)
@@ -350,6 +361,24 @@ test('下载等待期间切换账号、主人、模式、模块或总开关，�
     assert.equal(r.sent, false)
     assert.equal(s.sends.length, 0)
   }
+})
+
+test('头像写入等待期间撤销修改权限，不调用设置头像动作', async () => {
+  let release, entered
+  const waiting = new Promise((resolve) => { release = resolve })
+  const started = new Promise((resolve) => { entered = resolve })
+  const s = setup({
+    cfg: { enabled: true, dryRun: false },
+    recentMedia: [{ seg: { type: 'image', data: { file: 'file-id' } } }],
+    getImage: () => { entered(); return waiting },
+  })
+  const work = s.tools().qq_set_avatar.execute({ image: 'last' })
+  await Promise.race([started, new Promise((_, reject) => setTimeout(() => reject(new Error('测试 fixture 未进入 get_image')), 1000))])
+  s.set({ profilePerms: { qqAvatar: 'off' } })
+  release({ url: 'https://example.com/image.png' })
+  const result = await work
+  assert.equal(result.ok, false)
+  assert.equal(s.calls.filter((call) => call.action === 'set_qq_avatar').length, 0)
 })
 
 test('下载失败、非图片、过大图片和网关未确认不报告发送成功', async () => {
