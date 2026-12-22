@@ -34,6 +34,20 @@ test('模型泄漏的函数调用闭标签 </arg_value> 在入口被剥掉（202
   assert.equal(joined.includes('没查到稳定的 而且这个我帮不了 绕不过去就别硬绕了'), true, '正文要原样保留')
 })
 
+test('模型泄漏的函数调用参数标签在文本、report 和 voice 中均清理', () => {
+  const text = '正文结束</arg_value>'
+  assert.deepEqual(textsOf(text), ['正文结束'])
+  const report = parseReply(`<report>报表内容</arg_value></report>`).items
+  assert.equal(report.some((item) => String(item.value).includes('arg_value')), false)
+  const voice = parseReply('<voice>语音内容</arg_value></voice>').items
+  assert.equal(voice.find((item) => item.kind === 'voice')?.value, '语音内容')
+})
+
+test('代码块中的 arg_value 示例按字面保留', () => {
+  const code = '```text\n</arg_value>\n```'
+  assert.deepEqual(textsOf(code), ['</arg_value>'])
+})
+
 test('短句原样通过，不该乱切', () => {
   assert.deepEqual(textsOf('草'), ['草'])
   assert.deepEqual(textsOf('不告诉你'), ['不告诉你'])
