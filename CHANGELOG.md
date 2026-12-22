@@ -3,6 +3,8 @@
 ## 未发布
 
 - **剥掉模型泄漏的函数调用闭标签 `</arg_value>`**：2026-12-20 起，回复文本末尾会凭空出现字面量 `</arg_value>`（xing4.1-preview 把函数调用格式的闭标签当收尾习惯带出；系统提示词与工具结果里都没有这个开标签，纯模型生成残留）。在 `reply-segment.js` 的 `pushText` 入口与写坏引用标签一起剥掉，`reply-split-tags.test.js` 加回归用例。危害仅为观感：QQ 里每条回复末尾多一个标签字样。
+- **放宽 DSH 版本要求**：`engines.dsh` 由 `^0.2.3-alpha.2`（上限 `<0.3.0`）放宽为 `>=0.2.3-alpha.2 <0.4.0-0`，让插件能在 DSH 0.3.x 上加载、同时排除 0.4.0 及其预发布版本。此前 `0.3.0-rc.2` 会以 `incompatible-version` 拒绝本插件。兼容性核对：patch 引用的全部 DSH 包（persona / time-context / 各 tool-* / compaction-* 等）与插件实际使用的 `sessionController`、`sessionTitle`、`slots` 等接口在 0.3.0-rc.2 中均健在，无改名或移除的表面，属纯声明过期。README 的环境要求同步更新。
+
 
 ## 1.6.0
 

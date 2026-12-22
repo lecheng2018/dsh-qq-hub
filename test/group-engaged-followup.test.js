@@ -255,7 +255,8 @@ test('端到端：interjectChance=0 时，被 @ 后仍允许同一人追问到 e
 
 // ---------- partnerUids 收窄：只记真正叫到她的人（@ / 引用她的消息 / 唤醒词 / 戳一戳） ----------
 
-test('端到端：合并窗内纯摇号插话进来的 B 不获得追问粘性，触发者 A 仍获得', async () => {
+test('端到端：合并窗内纯摇号插话进来的 B 不获得追问粘性，触发者 A 仍获得', async (t) => {
+  t.mock.method(Math, 'random', () => 0.5)
   const f = makeCoreFixture({
     mergeOverrides: { groupWaitSec: 0.4, groupMaxSec: 3 },
     groupOverrides: {

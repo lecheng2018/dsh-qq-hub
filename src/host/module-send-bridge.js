@@ -302,6 +302,7 @@ export function createModuleSendBridge({
           chatKey,
           sourceModuleId: modId,
           segments: cleaned,
+          preSendCheck: opts.preSendCheck,
         })
         return { message_id: r.gatewayMessageId ?? null, state: r.state }
       },

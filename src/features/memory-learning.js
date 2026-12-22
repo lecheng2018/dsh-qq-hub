@@ -283,8 +283,8 @@ export function createMemoryLearning({
       learnSelfStyle, buildProfile, profileKeyOf, createGenerationSignal,
     },
   })
-  function extractFacts(chatId, transcript, genSignal = null) {
-    return extractor.extractFacts(chatId, transcript, genSignal)
+  function extractFacts(chatId, transcript, genSignal = null, sourceLines = null) {
+    return extractor.extractFacts(chatId, transcript, genSignal, sourceLines)
   }
   function extractLines(chatId, lines, genSignal = null) {
     return extractor.extractLines(chatId, lines, genSignal)

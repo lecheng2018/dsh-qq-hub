@@ -10,7 +10,7 @@
 // 闸与红线（与 legacy hub/reply/access 同一份实现，不另起口径）：
 //   - ACL 出站复核（checkAllowed）：撤权在排队期间也能拦；
 //   - enabled/dryRun 出队时动态读（面板随时可改）；
-//   - 身份泄露闸（checkIdentityLeak，同 legacy sendSegments 语义，force 豁免）；
+//   - 身份泄露闸（checkIdentityLeak，force 不豁免）；
 //   - 台账 fail-closed + 崩溃恢复（sending→unknown 绝不重发）。
 
 import { createOutbox } from '../chat/outbox.js'
@@ -54,10 +54,14 @@ export function createSharedOutbox({ onebot, getConfig, log, ledgerFile, current
     ...(now ? { now } : {}),
   })
   const sendOnce = createOnebotOutboxAdapter({ onebot }).send
-  const send = async (action, params, opts) => {
-    if (action !== 'send_group_msg') return sendOnce(action, params, opts)
+  const send = async (action, params, opts, beforeSend, onRetry) => {
+    if (action !== 'send_group_msg') {
+      const beforeOnebot = await beforeSend?.()
+      beforeOnebot?.()
+      return sendOnce(action, params, opts)
+    }
     const groupId = String(params?.group_id ?? '')
-    const r = await quota.send(groupId, () => sendOnce(action, params, opts))
+    const r = await quota.send(groupId, () => sendOnce(action, params, opts), beforeSend, onRetry)
     if (r.ok) return r.result
     throw r.error
   }
@@ -69,11 +73,16 @@ export function createSharedOutbox({ onebot, getConfig, log, ledgerFile, current
       const cfg = getConfig()
       return checkAllowed(cfg, msgFromChatKey(delivery.chatKey)).allowed
     },
-    // truthy 语义与 legacy 一致（cfg.enabled 缺省按关处理？不——loadConfig 恒有默认值；保持 Boolean）
-    enabled: () => Boolean(getConfig().enabled),
+    authorizeNow: (delivery) => {
+      if (delivery.action === 'send_qzone_msg') return true
+      const cfg = getConfig()
+      return checkAllowed(cfg, msgFromChatKey(delivery.chatKey)).allowed
+    },
     dryRun: () => Boolean(getConfig().dryRun),
     // 轮内（deliver 期间）的请求自动并入本轮链尾；不传就在轮内挂到本轮闸上 → 自锁
     ...(currentTicket ? { currentTicket } : {}),
+    enabled: () => Boolean(getConfig().enabled),
+    deferSending: true,
     guard: (delivery) => {
       const cfg = getConfig()
       const ig = cfg.security?.identityGuard || {}

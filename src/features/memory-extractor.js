@@ -79,7 +79,7 @@ export function formatRelatedItems (related) {
 export function createMemoryExtractor({ dsh, getConfig, relatedTo, commit, isActive, addMany, reflect, batchState, scopeOf, recoveryError, log, consolidation, validateCandidate = validateAutomaticMemoryCandidate }) {
   let consolidationBusy = false
   const dayKey = (date = new Date()) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
-  async function extractFacts(chatId, transcript, genSignal = null) {
+  async function extractFacts(chatId, transcript, genSignal = null, sourceLines = null) {
     if (!isActive()) return 0
     if (genSignal && !genSignal.isValid()) return 0
     const cfg = getConfig()
@@ -155,7 +155,7 @@ export function createMemoryExtractor({ dsh, getConfig, relatedTo, commit, isAct
           log?.debug?.('自动记忆不执行模型提出的 update/outdated，冲突需用户确认')
           continue
         }
-        const validation = validateCandidate(item, transcript, cfg)
+        const validation = validateCandidate(item, transcript, cfg, sourceLines)
         if (!validation.ok) {
           log?.debug?.(`记忆候选未通过准入，已跳过：${validation.reason}`)
           continue
@@ -230,7 +230,8 @@ export function createMemoryExtractor({ dsh, getConfig, relatedTo, commit, isAct
         batchState.start(batch, scope)
         let count = 0
         try {
-          count = await extractFacts(chatId, part.map(formatLine).join('\n'), genSignal)
+          const facts = part.filter((line) => line.who !== 'bot' && line.uid).map(({ uid, who, text }) => ({ uid, who, text }))
+          count = await extractFacts(chatId, part.map(formatLine).join('\n'), genSignal, facts)
           if (!isActive()) throw new Error('记忆模块已关闭')
           if (genSignal && !genSignal.isValid()) throw new Error('提炼任务已取消')
         } catch (error) {
