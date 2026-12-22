@@ -658,3 +658,46 @@ test('T3.1 persist：critical 迁移只追加 WAL，flush() 后才与主快照�
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+
+test('outbox：排队中的重复 deliveryId 拒绝后仍发送首条完整载荷', async () => {
+  for (const passThrough of [false, true]) {
+    const calls = []
+    const outbox = createOutbox({ send: async (action, params) => { calls.push({ action, params }); return { messageId: 'original' } } })
+    const held = outbox.reserve('private:1')
+    const original = [{ type: 'image', data: { file: 'base64://b3JpZ2luYWw=' } }]
+    const request = passThrough
+      ? { chatKey: 'private:1', action: 'send_private_msg', params: { user_id: 1, message: original }, deliveryId: 'duplicate-test' }
+      : { chatKey: 'private:1', segments: original, deliveryId: 'duplicate-test' }
+    const first = outbox.request(request)
+    await assert.rejects(outbox.request({ ...request, segments: segs('replacement'), params: { user_id: 1, message: segs('replacement') } }), /重复/)
+    held.release()
+    assert.equal((await first).state, 'sent')
+    assert.equal(calls.length, 1)
+    assert.deepEqual(calls[0].params.message, original)
+    outbox.dispose()
+  }
+})
+
+test('outbox：异步预检完成后、物理调用前再次同步核对 ACL', async () => {
+  let allowed = true
+  let calls = 0
+  const outbox = createOutbox({
+    deferSending: true,
+    authorize: async () => allowed,
+    authorizeNow: () => allowed,
+    send: async (_action, _params, _opts, prepare) => {
+      const finalize = await prepare()
+      allowed = false
+      finalize()
+      calls++
+      return { messageId: 'unexpected' }
+    },
+  })
+  const result = await outbox.request({ chatKey: 'private:1', segments: segs() })
+  assert.equal(result.state, 'cancelled')
+  assert.match(result.reason, /authorize/)
+  assert.equal(calls, 0)
+  assert.equal(outbox.ledger.get(result.deliveryId).attemptCount, 0)
+  outbox.dispose()
+})

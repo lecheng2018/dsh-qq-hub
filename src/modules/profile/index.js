@@ -49,22 +49,21 @@ export default {
     const { hub, onebot } = api.core
     const reader = createQqProfile({ getConfig: api.config, onebot, dsh: api.dsh, log: api.log, fetchAvatar, ask })
     let disposed = false
-    let initialBotQQ = String(api.config().botQQ || '')
-    let initialOwnerQQ = String(api.config().ownerQQ || '')
     api.onDispose(() => { disposed = true; reader.dispose() })
     api.rule((kind) => kind === 'private' ? '主人谈到你自己的 QQ 昵称、个性签名或头像时，可以主动用 qq_get_profile 查看当前资料，不必等主人明确说“查询”。例如“你现在叫什么”“签名是什么”“喜欢这个头像吗”。问头像画面时传 view_avatar=true，依据本次头像附件和描述回答；查不到就如实说明，不凭旧聊天记录猜。主人明确说“把现在头像发出来”“发你的头像给我”时，用 qq_send_avatar 直接发送，不必先识图；只有工具报告 sent=true 才能说发出去了，成功后不要再用链接或 Markdown 重复发图。查询不会发送图片或修改资料；普通无关聊天无需查询。' : '')
     // 统一套路：dryRun 只说不做；执行前再按最新配置查一遍权限
     const guarded = (key, chat, sessionId, run) => async (args) => {
+      const operationCfg = api.config()
+      const operationBotQQ = String(operationCfg.botQQ || '')
+      const operationOwnerQQ = String(operationCfg.ownerQQ || '')
       const recheck = () => {
         if (disposed) return { ok: false, message: '资料模块已关闭或卸载' }
         const cfg = api.config()
-        if (String(cfg.botQQ || '') !== String(initialBotQQ || '')) return { ok: false, message: '机器人 QQ 已变化，未修改 QQ 资料' }
-        if (String(cfg.ownerQQ || '') !== String(initialOwnerQQ || '')) return { ok: false, message: '主人 QQ 已变化，未修改 QQ 资料' }
+        if (String(cfg.botQQ || '') !== operationBotQQ) return { ok: false, message: '机器人 QQ 已变化，未修改 QQ 资料' }
+        if (String(cfg.ownerQQ || '') !== operationOwnerQQ) return { ok: false, message: '主人 QQ 已变化，未修改 QQ 资料' }
         const permission = profilePermits(cfg, key, chat, hub.turnSendersAllOwner(sessionId))
         if (!permission.ok) return permission
-        if (key === 'qqAvatar' && (!cfg.enabled || cfg.dryRun || cfg.debug)) {
-          return { ok: false, message: '插件总开关已关闭，试运行或调试模式下不会修改 QQ 头像' }
-        }
+        if (key === 'qqAvatar' && !cfg.enabled) return { ok: false, message: '插件总开关已关闭，未修改 QQ 头像' }
         return { ok: true, cfg }
       }
       const current = recheck()
@@ -76,10 +75,10 @@ export default {
     const applyAvatar = async (buf, c, okMessage, recheck) => {
       const small = await smallerForAvatar(buf, c)
       if (!small) return { ok: false, message: `这张图太大（${Math.round(buf.length / 1024)} KB），换头像最多 2 MB，本机也没有 ffmpeg / sharp 可以缩小 —— 先裁小一点再试` }
-      const latest = recheck()
-      if (!latest.ok) return latest
-      if (!latest.cfg.enabled) return { ok: false, message: '插件总开关已关闭，未修改 QQ 头像' }
-      if (latest.cfg.dryRun || latest.cfg.debug) return { ok: true, message: `试运行或调试模式：本来要换 QQ 头像（图片 ${Math.round(small.length / 1024)} KB）` }
+      const current = recheck()
+      if (!current.ok) return current
+      if (current.cfg.dryRun || current.cfg.debug) return { ok: true, simulated: true, message: `试运行或调试模式：本来要换 QQ 头像（图片 ${Math.round(small.length / 1024)} KB）` }
+      if (!current.cfg.enabled) return { ok: false, message: '插件总开关已关闭，未修改 QQ 头像' }
       const tmpDir = api.dataDir('tmp')
       const tmp = join(tmpDir, `avatar-${process.pid}-${Date.now()}.jpg`)
       let lastError = null
@@ -90,7 +89,7 @@ export default {
           const current = recheck()
           if (!current.ok) return current
           if (!current.cfg.enabled) return { ok: false, message: '插件总开关已关闭，未修改 QQ 头像' }
-          if (current.cfg.dryRun || current.cfg.debug) return { ok: true, message: '已切换到试运行或调试模式，未修改 QQ 头像' }
+          if (current.cfg.dryRun || current.cfg.debug) return { ok: true, simulated: true, message: '已切换到试运行或调试模式，未修改 QQ 头像' }
           try {
             await onebot.call('set_qq_avatar', { file }, { timeoutMs: 30000 })
             return { ok: true, message: okMessage }
@@ -130,19 +129,26 @@ export default {
         execute: async () => {
           try {
             if (!allowed()) throw new Error('只有主人 QQ 私聊时才能发送我的 QQ 头像')
+            const operationOwnerQQ = String(api.config().ownerQQ || '')
+            const operationBotQQ = String(api.config().botQQ || '')
             const ready = () => {
-              reader.assertCurrent(String(api.config().botQQ || ''))
-              if (String(api.config().ownerQQ || '') !== String(initialOwnerQQ || '')) throw new Error('主人 QQ 已变化，未发送头像')
-              if (!api.config().enabled) throw new Error('插件总开关已关闭，未发送头像')
-              return api.config().dryRun || api.config().debug
+              if (disposed) throw new Error('资料模块已关闭或卸载')
+              const latest = api.config()
+              reader.assertCurrent(String(latest.botQQ || ''))
+              if (String(latest.botQQ || '') !== operationBotQQ || String(latest.ownerQQ || '') !== operationOwnerQQ) throw new Error('账号或主人 QQ 已变化，未发送头像')
+              if (!latest.enabled) throw new Error('插件总开关已关闭，未发送头像')
+              return latest.dryRun || latest.debug
             }
             if (ready()) return { ok: true, sent: false, simulated: true, message: '试运行或调试模式：不会真实发送 QQ 头像' }
             const avatar = await reader.avatar()
             reader.assertCurrent(avatar.qq)
-            if (String(api.config().ownerQQ || '') !== String(initialOwnerQQ || '')) throw new Error('主人 QQ 已变化，未发送头像')
+            if (String(api.config().ownerQQ || '') !== operationOwnerQQ) throw new Error('主人 QQ 已变化，未发送头像')
             if (!allowed()) throw new Error('主人身份已变化，未发送头像')
             if (ready()) return { ok: true, sent: false, simulated: true, message: '已切换到试运行或调试模式，未发送头像' }
-            const sent = await hub.sendSegments(chat.chatId, [{ type: 'image', data: { file: 'base64://' + avatar.bytes.toString('base64') } }], '[当前 QQ 头像]')
+            const sent = await hub.sendSegments(chat.chatId, [{ type: 'image', data: { file: 'base64://' + avatar.bytes.toString('base64') } }], '[当前 QQ 头像]', { preSendCheck: () => {
+              if (!allowed()) throw new Error('主人身份已变化，未发送头像')
+              if (ready()) throw new Error('已切换到试运行或调试模式，未发送头像')
+            } })
             if (sent?.message_id == null) throw new Error('未收到 QQ 网关的头像发送确认，请检查连接；不要重复发送')
             api.log?.info?.('当前 QQ 头像已发送给主人私聊')
             return { ok: true, sent: true, messageId: sent.message_id, message: '当前 QQ 头像图片已发送给本次主人私聊，不要再用链接或 Markdown 重复发图' }
@@ -224,7 +230,7 @@ export default {
             const beforeDownload = recheck()
             if (!beforeDownload.ok) return beforeDownload
             if (!beforeDownload.cfg.enabled) return { ok: false, message: '插件总开关已关闭，未修改 QQ 头像' }
-            if (beforeDownload.cfg.dryRun || beforeDownload.cfg.debug) return { ok: true, message: '试运行或调试模式：不会真实修改 QQ 头像' }
+            if (beforeDownload.cfg.dryRun || beforeDownload.cfg.debug) return { ok: true, simulated: true, message: '试运行或调试模式：不会真实修改 QQ 头像' }
             let bytes
             try {
               bytes = await fetchImage(src.file, { maxBytes: 10 * 1024 * 1024, allowLocal: false, timeoutMs: 30_000 })

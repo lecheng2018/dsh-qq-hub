@@ -168,3 +168,42 @@ test('真被限流且重试也失败时，如实抛错（不冒充 sent）', asy
   assert.notEqual(r?.state, 'sent', `不许把失败谎报为已发送，实际 state=${r?.state}`)
   assert.ok(onebot.calls.length >= 2, '应当尝试过重试')
 })
+
+
+test('限流等待期间取消或卸载后不会发起第二次 OneBot 调用', async () => {
+  for (const unload of [false, true]) {
+    const onebot = fakeOnebot({ failTimes: 1 })
+    const cfg = makeCfg({ perMinute: 10, reserve: 0 })
+    const c = clock()
+    const waiting = deferredSleep(c)
+    const outbox = createSharedOutbox({ onebot, getConfig: () => cfg, log: { warn() {} }, now: c.now, sleep: waiting.sleep })
+    const request = outbox.request({ chatKey: 'group:999', deliveryId: 'retry-cancel', segments: [{ type: 'text', data: { text: 'limited' } }] })
+    await waiting.begin
+    assert.equal(onebot.calls.length, 1)
+    if (unload) outbox.dispose()
+    else assert.equal(outbox.cancel('retry-cancel').state, 'cancelled')
+    waiting.resume()
+    const result = await request
+    assert.equal(result.state, 'cancelled')
+    assert.equal(onebot.calls.length, 1)
+    assert.equal(outbox.ledger.get('retry-cancel').attemptCount, 1)
+    outbox.dispose()
+  }
+})
+
+test('限流后的每次重试都重新检查权限并计数物理尝试', async () => {
+  for (const revoke of [false, true]) {
+    const onebot = fakeOnebot({ failTimes: 1 })
+    const cfg = makeCfg({ perMinute: 10, reserve: 0 })
+    const c = clock()
+    const outbox = createSharedOutbox({ onebot, getConfig: () => cfg, log: { warn() {} }, now: c.now, sleep: async (ms) => {
+      c.advance(ms)
+      if (revoke) cfg.allow.groups = []
+    } })
+    const result = await sendVia(outbox, 'group:999', 'limited')
+    assert.equal(result.state, revoke ? 'failed' : 'sent')
+    assert.equal(onebot.calls.length, revoke ? 1 : 2)
+    assert.equal(outbox.ledger.get(result.deliveryId).attemptCount, revoke ? 1 : 2)
+    outbox.dispose()
+  }
+})

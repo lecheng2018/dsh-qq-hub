@@ -62,7 +62,7 @@ class OutboxPolicyError extends Error {
   }
 }
 
-export function createOutbox({ send, ledger, authorize, dryRun, enabled, guard, currentTicket, maxPrivateSources = DEFAULT_MAX_PRIVATE_SOURCES, deferSending = false } = {}) {
+export function createOutbox({ send, ledger, authorize, authorizeNow, dryRun, enabled, guard, currentTicket, maxPrivateSources = DEFAULT_MAX_PRIVATE_SOURCES, deferSending = false } = {}) {
   if (typeof send !== 'function') throw new TypeError('send 必须是函数')
   const book = ledger || createDeliveryLedger({})
   const privateSourceCap = Math.max(1, Math.floor(Number(maxPrivateSources) || DEFAULT_MAX_PRIVATE_SOURCES))
@@ -73,6 +73,8 @@ export function createOutbox({ send, ledger, authorize, dryRun, enabled, guard, 
   /** PR-1 直通模式登记：deliveryId -> {action, params, opts, receipt} */
   const passMap = new Map()
   const payloadMap = new Map()
+  const preSendChecks = new Map()
+  const retryWaiting = new Set()
   // 临时会话（SnowLuma 能力补齐）：私聊 QQ → 最近一次临时会话的来源群。
   // 只有入站 ACL 放行的消息才登记（routeInboundCore 调 notePrivateSource）；
   // 回复私聊时带上 group_id，SnowLuma 才会送进临时会话。普通私聊不受影响。
@@ -109,10 +111,34 @@ export function createOutbox({ send, ledger, authorize, dryRun, enabled, guard, 
       throw new OutboxPolicyError('发送等待期间台账已变更或模块已卸载', current?.state === 'sending' ? 'failed' : 'cancelled')
     }
     if (reason) throw new OutboxPolicyError(reason, current.state === 'sending' ? 'failed' : 'cancelled')
-    try { book.mark(delivery.deliveryId, 'sending') }
-    catch (error) { throw new OutboxPolicyError(`台账 sending 落盘失败，fail-closed 未实发：${error?.message || error}`, 'failed') }
-    const active = book.get(delivery.deliveryId)
-    if (!active || active.state !== 'sending' || disposed) throw new OutboxPolicyError('发送前台账已取消或模块已卸载', 'failed')
+    return () => {
+      const active = book.get(delivery.deliveryId)
+      if (!active || active.state !== latest.state || disposed) {
+        throw new OutboxPolicyError('OneBot 调用前台账已变更或模块已卸载', active?.state === 'sending' ? 'failed' : 'cancelled')
+      }
+      if (dryRun?.() === true) throw new OutboxPolicyError('dryRun', active.state === 'sending' ? 'failed' : 'cancelled')
+      if (!force && enabled && !enabled()) throw new OutboxPolicyError('总开关关闭', active.state === 'sending' ? 'failed' : 'cancelled')
+      if (authorizeNow) {
+        let ok = false
+        try { ok = authorizeNow({ ...active, ...delivery }) } catch {}
+        if (!ok) throw new OutboxPolicyError('authorize 拒绝', active.state === 'sending' ? 'failed' : 'cancelled')
+      }
+      if (guard) {
+        try {
+          const result = guard({ ...active, ...delivery })
+          if (result?.ok === false) throw new OutboxPolicyError(`身份泄露闸：${result.message || ''}`, active.state === 'sending' ? 'failed' : 'cancelled')
+        } catch (error) {
+          if (error instanceof OutboxPolicyError) throw error
+        }
+      }
+      const requestCheck = preSendChecks.get(delivery.deliveryId)
+      if (requestCheck) {
+        try { requestCheck() }
+        catch (error) { throw new OutboxPolicyError(error?.message || '请求级发送复核拒绝', active.state === 'sending' ? 'failed' : 'cancelled') }
+      }
+      try { book.mark(delivery.deliveryId, 'sending') }
+      catch (error) { throw new OutboxPolicyError(`台账 sending 落盘失败，fail-closed 未实发：${error?.message || error}`, 'failed') }
+    }
   }
 
   /**
@@ -168,35 +194,32 @@ export function createOutbox({ send, ledger, authorize, dryRun, enabled, guard, 
     }
     const deliveryId = String(req?.deliveryId || newDeliveryId())
     const sendSegments = snapshotSegments(segments)
-    if (passThrough) {
-      const pass = { action: req.action, params: snapshotParams(req.params), opts: req.opts, receipt: req.receipt || 'required' }
+    const pass = passThrough
+      ? { action: req.action, params: snapshotParams(req.params), opts: req.opts, receipt: req.receipt || 'required' }
+      : null
+    // 重复 ID 在 enqueue 处同步拒绝；此时不能覆盖已有投递的 pass/payload 映射。
+    const rec = book.enqueue({
+      deliveryId,
+      chatKey,
+      turnId: req?.turnId,
+      sourceModuleId: req?.sourceModuleId,
+      segments: sendSegments,
+      note: req.note,
+      action: passThrough ? req.action : undefined,
+    })
+    if (pass) {
       passMap.set(deliveryId, pass)
       payloadMap.set(deliveryId, pass.params.message)
     } else {
       payloadMap.set(deliveryId, sendSegments)
     }
-    // 同步登记台账：FIFO 顺序 = enqueue 顺序（台账落盘失败 fail-closed 直接抛出，不发送）
-    let rec
-    try {
-      rec = book.enqueue({
-        deliveryId,
-        chatKey,
-        turnId: req?.turnId,
-        sourceModuleId: req?.sourceModuleId,
-        segments: sendSegments,
-        note: req.note,
-        action: passThrough ? req.action : undefined,
-      })
-    } catch (error) {
-      passMap.delete(deliveryId)
-      payloadMap.delete(deliveryId)
-      throw error
-    }
+    if (typeof req?.preSendCheck === 'function') preSendChecks.set(deliveryId, req.preSendCheck)
 
     // 按次试运行：调用方显式语义，不排队（无 await 在 enqueue 与链注册之间插入任何东西）
     if (req?.dryRun === true) {
       passMap.delete(deliveryId)
       payloadMap.delete(deliveryId)
+      preSendChecks.delete(deliveryId)
       book.mark(deliveryId, 'cancelled', { reason: 'dryRun' })
       return { state: 'cancelled', deliveryId, reason: 'dryRun' }
     }
@@ -218,6 +241,8 @@ export function createOutbox({ send, ledger, authorize, dryRun, enabled, guard, 
       pending.delete(deliveryId)
       passMap.delete(deliveryId)
       payloadMap.delete(deliveryId)
+      preSendChecks.delete(deliveryId)
+      retryWaiting.delete(deliveryId)
       if (chains.get(chatKey) === chain) chains.delete(chatKey)
     }
     chain.then(cleanup, cleanup)
@@ -314,9 +339,22 @@ export function createOutbox({ send, ledger, authorize, dryRun, enabled, guard, 
 
     if (deferSending) {
       try {
-        const result = await send(action, params, opts, () => beforeSend(view(), force))
+        const result = await send(action, params, opts, () => beforeSend(view(), force), (stage) => {
+          const active = book.get(deliveryId)
+          if (stage === 'waiting') {
+            if (!active || active.state !== 'sending' || disposed) {
+              throw new OutboxPolicyError('限流等待期间台账已变更或模块已卸载', 'cancelled')
+            }
+            retryWaiting.add(deliveryId)
+            return
+          }
+          retryWaiting.delete(deliveryId)
+          if (!active || active.state !== 'sending' || disposed) {
+            throw new OutboxPolicyError('重试等待期间台账已变更或模块已卸载', active?.state === 'sending' ? 'failed' : 'cancelled')
+          }
+        })
         current = book.get(deliveryId)
-        if (!current || current.state !== 'sending') {
+        if (!current || !['queued', 'sending'].includes(current.state)) {
           return { state: current?.state ?? 'cancelled', deliveryId, reason: current?.cancelReason || '发送前策略复核拒绝' }
         }
         return await recordSendResult(deliveryId, receipt, result)
@@ -324,15 +362,20 @@ export function createOutbox({ send, ledger, authorize, dryRun, enabled, guard, 
         if (error instanceof OutboxPolicyError) {
           const existing = book.get(deliveryId)
           const state = error.state === 'failed' && existing?.state === 'sending' ? 'failed' : 'cancelled'
-          if (existing && ['queued', 'sending'].includes(existing.state)) {
-            book.mark(deliveryId, state, { reason: error.message })
-          }
+          if (existing && ['queued', 'sending'].includes(existing.state)) book.mark(deliveryId, state, { reason: error.message })
           return { state, deliveryId, reason: error.message }
         }
         return await recordSendError(deliveryId, error)
       }
     }
 
+    try {
+      if (authorizeNow && !authorizeNow(view())) throw new OutboxPolicyError('authorize 拒绝')
+      preSendChecks.get(deliveryId)?.()
+    } catch (error) {
+      book.mark(deliveryId, 'cancelled', { reason: error.message })
+      return { state: 'cancelled', deliveryId, reason: error.message }
+    }
     try { book.mark(deliveryId, 'sending') }
     catch (error) {
       return { state: 'failed', deliveryId, reason: `台账 sending 落盘失败，fail-closed 未实发：${error?.message || error}` }
@@ -367,11 +410,12 @@ export function createOutbox({ send, ledger, authorize, dryRun, enabled, guard, 
     return { state: 'failed', deliveryId, reason: String(error?.message || error) }
   }
 
-  /** 取消还在队列里的投递（已 sending/sent 的不可取消）。 */
+  /** 取消排队或明确限流拒绝后等待重试的投递。 */
   function cancel(deliveryId, reason = '调用方取消') {
     const rec = book.get(deliveryId)
     if (!rec) return { state: 'unknown-delivery' }
-    if (rec.state === 'queued') {
+    if (rec.state === 'queued' || (rec.state === 'sending' && retryWaiting.has(String(deliveryId)))) {
+      retryWaiting.delete(String(deliveryId))
       book.mark(deliveryId, 'cancelled', { reason })
       return { state: 'cancelled' }
     }
@@ -386,12 +430,17 @@ export function createOutbox({ send, ledger, authorize, dryRun, enabled, guard, 
     for (const deliveryId of [...pending]) {
       try {
         const rec = book.get(deliveryId)
-        if (rec && rec.state === 'queued') book.mark(deliveryId, 'cancelled', { reason: 'outbox 已卸载' })
+        if (rec && (rec.state === 'queued' || (rec.state === 'sending' && retryWaiting.has(deliveryId)))) {
+          retryWaiting.delete(deliveryId)
+          book.mark(deliveryId, 'cancelled', { reason: 'outbox 已卸载' })
+        }
       } catch { /* 单条清理失败不阻断卸载 */ }
     }
     pending.clear()
     passMap.clear()
     payloadMap.clear()
+    preSendChecks.clear()
+    retryWaiting.clear()
     chains.clear()
     try { book.flush?.() } catch { /* 快照失败不影响卸载 */ }
   }

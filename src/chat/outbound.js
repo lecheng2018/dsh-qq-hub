@@ -41,7 +41,7 @@ export function createOutbound({ getConfig, log, onebot, outbox, groups, sticker
     return { body, segs }
   }
 
-  async function sendSegments(chatId, message, note, { force = false, onResult, sourceModuleId } = {}) {
+  async function sendSegments(chatId, message, note, { force = false, onResult, sourceModuleId, preSendCheck } = {}) {
     if (hooks?.send) {
       const ctx = deliveryContext?.getStore()
       if (ctx) ctx.inSendHook = true
@@ -58,7 +58,7 @@ export function createOutbound({ getConfig, log, onebot, outbox, groups, sticker
     const captured = captureOnly?.(chatId, message, note)
     if (captured) return captured
     try {
-      const result = await outbox.request({ chatKey: chatId, sourceModuleId: sourceModuleId || 'core', segments: message, note, force, _outboxTicket: deliveryContext?.getStore()?.ticket })
+      const result = await outbox.request({ chatKey: chatId, sourceModuleId: sourceModuleId || 'core', segments: message, note, force, preSendCheck, _outboxTicket: deliveryContext?.getStore()?.ticket })
       if (result?.state !== 'sent') {
         onResult?.({ ok: false, unknown: result?.state === 'unknown', error: result?.reason ? new Error(result.reason) : undefined })
         return null
