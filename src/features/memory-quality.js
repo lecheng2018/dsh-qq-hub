@@ -29,7 +29,14 @@ function contentTerms(text) {
   return terms
 }
 
-function sourceLines(transcript) {
+function sourceLines(transcript, structuredSourceLines) {
+  const input = structuredSourceLines || (Array.isArray(transcript) ? transcript : null)
+  if (input) {
+    return input.map((line) => {
+      const text = String(line?.text || '').trim()
+      return { name: String(line?.who || '').trim(), uid: String(line?.uid || ''), text: text.split(/\r?\n/, 1)[0].trim() }
+    }).filter((line) => /^\d{5,}$/.test(line.uid) && line.text && line.name)
+  }
   return String(transcript || '').split(/\r?\n/).map((line) => {
     const match = line.match(/^(.{1,80}?)\((\d{5,})\)\s*[：:]\s*(.+)$/)
     return match ? { name: match[1].trim(), uid: match[2], text: match[3].trim() } : null
@@ -41,7 +48,7 @@ function selfAliases(uid, config) {
   return [uid, '主人', String(config?.ownerName || '').trim(), '我', '本人', '自己'].filter(Boolean)
 }
 
-export function validateAutomaticMemoryCandidate(candidate, transcript, config = {}) {
+export function validateAutomaticMemoryCandidate(candidate, transcript, config = {}, structuredSourceLines) {
   if (!candidate || typeof candidate !== 'object') return { ok: false, reason: 'invalid-candidate' }
   const text = String(candidate.text || '').trim()
   const evidence = String(candidate.evidence || '').trim()
@@ -52,7 +59,7 @@ export function validateAutomaticMemoryCandidate(candidate, transcript, config =
   if (!DURABLE.test(text) || !DURABLE.test(evidence)) return { ok: false, reason: 'not-durable' }
 
   const quoted = comparable(evidence)
-  const lines = sourceLines(transcript).filter((line) => line.uid !== String(config?.botQQ || '') && comparable(line.text).includes(quoted))
+  const lines = sourceLines(transcript, structuredSourceLines).filter((line) => line.uid !== String(config?.botQQ || '') && comparable(line.text).includes(quoted))
   if (!lines.length) return { ok: false, reason: 'evidence-not-in-transcript' }
   // 同一句原话被多个人说过时无法确定归属，宁可拒绝也不猜。
   const speakers = [...new Set(lines.map((line) => line.uid))]

@@ -5,6 +5,8 @@ import profileModule from '../src/modules/profile/index.js'
 import { createQqProfile } from '../src/features/qq-profile.js'
 import { normalize } from '../src/core/config.js'
 import { startMockOneBot } from './helpers/mock-onebot.js'
+import { createSharedOutbox } from '../src/host/shared-outbox.js'
+import { createModuleSendBridge } from '../src/host/module-send-bridge.js'
 
 const OWNER = '10000001'
 const BOT = '20000002'
@@ -24,15 +26,18 @@ function setup(overrides = {}) {
     } } },
     core: {
       hub: { turnSendersAllOwner: () => allOwner, modelFor: () => overrides.model,
-        async sendSegments(chatId, message) {
+        chatOfSession: () => ownerChat.chatId,
+        recentMedia: () => overrides.recentMedia || [],
+        async sendSegments(chatId, message, note, opts) {
           sends.push({ chatId, message })
-          return overrides.sendSegments ? overrides.sendSegments(chatId, message) : { message_id: 55 }
+          return overrides.sendSegments ? overrides.sendSegments(chatId, message, note, opts) : { message_id: 55 }
         } },
       onebot: { async call(action, params, options) {
         calls.push({ action, params, options })
-        if (overrides.call) return overrides.call(action, params)
+        if (overrides.call && action !== 'get_image') return overrides.call(action, params)
         if (action === 'get_stranger_info') return { user_id: Number(BOT), ...state }
         if (action === 'get_login_info') return { user_id: Number(BOT), nickname: state.nickname }
+        if (action === 'get_image') return overrides.getImage ? overrides.getImage(params) : { url: 'https://example.com/image.png' }
         if (action === 'set_qq_profile') state.nickname = params.nickname
         if (action === 'set_self_longnick') state.long_nick = params.longNick
         return null
@@ -47,7 +52,7 @@ function setup(overrides = {}) {
     async fetchAvatar(url, options) { downloads.push({ url, options }); return overrides.fetchAvatar ? overrides.fetchAvatar(url, options) : png },
     async ask(_dsh, options) { asks.push(options); return '蓝色的小鲸鱼。' },
   })
-  return { calls, state, rules, sends, downloads, asks, attachments,
+  return { calls, state, rules, sends, downloads, asks, attachments, config: () => cfg,
     tools: (chat = ownerChat) => Object.fromEntries(builder({ chat, sessionId: 's1' }).map((tool) => [tool.name, tool])),
     set: (patch) => { cfg = normalize({ ...cfg, ...patch }) },
     mixed: () => { allOwner = false },
@@ -338,11 +343,19 @@ test('发送执行前重新校验主人、本轮身份及模块是否存活', as
   }
 })
 
-test('下载等待期间切换账号、主人、模式、模块或总开关，不继续发送', async () => {
-  for (const change of [(s) => s.set({ botQQ: '30000003' }), (s) => s.set({ ownerQQ: '30000003' }), (s) => s.mixed(), (s) => s.set({ debug: true }), (s) => s.set({ enabled: false }), (s) => s.dispose()]) {
+test('下载等待期间切换账号、主人、权限、模式、模块或总开关，不继续发送', async () => {
+  for (const change of [
+    (s) => s.set({ botQQ: 'bot-changed' }),
+    (s) => s.set({ ownerQQ: 'owner-changed' }),
+    (s) => s.mixed(),
+    (s) => s.set({ dryRun: true }),
+    (s) => s.set({ debug: true }),
+    (s) => s.set({ enabled: false }),
+    (s) => s.dispose(),
+  ]) {
     let release
     const waiting = new Promise((r) => { release = r })
-    const s = setup({ cfg: { enabled: true, dryRun: false }, fetchAvatar: () => waiting })
+  const s = setup({ cfg: { enabled: true, dryRun: false }, fetchAvatar: () => waiting })
     const work = s.tools().qq_send_avatar.execute({})
     assert.equal(s.downloads.length, 1)
     change(s); release(png)
@@ -350,6 +363,24 @@ test('下载等待期间切换账号、主人、模式、模块或总开关，�
     assert.equal(r.sent, false)
     assert.equal(s.sends.length, 0)
   }
+})
+
+test('头像写入等待期间撤销修改权限，不调用设置头像动作', async () => {
+  let release, entered
+  const waiting = new Promise((resolve) => { release = resolve })
+  const started = new Promise((resolve) => { entered = resolve })
+  const s = setup({
+    cfg: { enabled: true, dryRun: false },
+    recentMedia: [{ seg: { type: 'image', data: { file: 'file-id' } } }],
+    getImage: () => { entered(); return waiting },
+  })
+  const work = s.tools().qq_set_avatar.execute({ image: 'last' })
+  await Promise.race([started, new Promise((_, reject) => setTimeout(() => reject(new Error('测试 fixture 未进入 get_image')), 1000))])
+  s.set({ profilePerms: { qqAvatar: 'off' } })
+  release({ url: 'https://example.com/image.png' })
+  const result = await work
+  assert.equal(result.ok, false)
+  assert.equal(s.calls.filter((call) => call.action === 'set_qq_avatar').length, 0)
 })
 
 test('下载失败、非图片、过大图片和网关未确认不报告发送成功', async () => {
@@ -382,4 +413,60 @@ test('发送头像经过模拟 OneBot 网关，只有一条真实图片段而不
   assert.equal(sent.length, 1)
   assert.equal(sent[0].params.user_id, Number(OWNER))
   assert.deepEqual(sent[0].params.message, [{ type: 'image', data: { file: 'base64://' + png.toString('base64') } }])
+})
+
+
+test('主人热切换后新工具无需重载即可修改资料和发送头像', async () => {
+  const s = setup({ cfg: { enabled: true, dryRun: false } })
+  const newOwner = '30003'
+  s.set({ ownerQQ: newOwner })
+  const tools = s.tools({ kind: 'private', chatId: `private:${newOwner}`, userId: newOwner })
+  assert.equal((await tools.qq_set_nickname.execute({ name: '新昵称' })).ok, true)
+  assert.equal((await tools.qq_set_signature.execute({ text: '新签名' })).ok, true)
+  assert.equal((await tools.qq_send_avatar.execute({})).sent, true)
+  assert.equal(s.sends[0].chatId, `private:${newOwner}`)
+  s.dispose()
+})
+
+test('换头像在试运行和调试模式返回模拟结果且无设置动作', async () => {
+  for (const mode of [{ dryRun: true }, { debug: true }]) {
+    const s = setup({ cfg: { enabled: true, dryRun: false, ...mode }, recentMedia: [{ seg: { type: 'image', data: { file: 'base64://' + png.toString('base64') } } }] })
+    const result = await s.tools().qq_set_avatar.execute({ image: 'last' })
+    assert.equal(result.ok, true)
+    assert.equal(result.simulated, true)
+    assert.equal(s.calls.filter(({ action }) => action === 'set_qq_avatar').length, 0)
+    s.dispose()
+  }
+})
+
+test('头像入队后切换主人、模式、发言者或卸载，在共享 Outbox 最终闸拒绝', async () => {
+  for (const change of [
+    (s) => s.set({ ownerQQ: 'owner-changed' }),
+    (s) => s.set({ botQQ: 'bot-changed' }),
+    (s) => s.set({ debug: true }),
+    (s) => s.mixed(),
+    (s) => s.dispose(),
+  ]) {
+    let bridge, enqueued
+    const queued = new Promise((resolve) => { enqueued = resolve })
+    const s = setup({ cfg: { enabled: true, dryRun: false, allow: { private: [OWNER] } }, sendSegments: (...args) => {
+      const request = bridge.sendSegments(...args)
+      enqueued()
+      return request
+    } })
+    let calls = 0
+    const outbox = createSharedOutbox({ getConfig: s.config, onebot: { call: async () => { calls++; return { message_id: 'unexpected' } } } })
+    bridge = createModuleSendBridge({ hub: {}, outbox, getConfig: s.config, pushPolicy: { enabled: false } })
+    const held = outbox.reserve(ownerChat.chatId)
+    const request = s.tools().qq_send_avatar.execute({})
+    await queued
+    change(s)
+    held.release()
+    const result = await request
+    assert.equal(result.sent, false)
+    assert.equal(calls, 0)
+    bridge.dispose()
+    outbox.dispose()
+    s.dispose()
+  }
 })

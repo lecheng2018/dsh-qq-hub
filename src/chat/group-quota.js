@@ -83,12 +83,12 @@ export function createGroupQuota({ getConfig = () => ({}), now = Date.now, sleep
    * @param {(payload?:any)=>Promise<any>} doSend 真正发送的函数（返回非空 = 成功）
    * @returns {Promise<{ok:boolean, result?:any, waitedMs:number, retries:number, error?:Error}>}
    */
-  function send(groupId, doSend) {
+  function send(groupId, doSend, beforeSend, onRetry) {
     const gid = String(groupId || '')
-    return serialized(gid, () => sendInner(gid, doSend))
+    return serialized(gid, () => sendInner(gid, doSend, beforeSend, onRetry))
   }
 
-  async function sendInner(gid, doSend) {
+  async function sendInner(gid, doSend, beforeSend, onRetry) {
     const cfg = cfgOf()
     let waitedMs = 0
     let retries = 0
@@ -109,6 +109,16 @@ export function createGroupQuota({ getConfig = () => ({}), now = Date.now, sleep
       }
     }
     for (;;) {
+      if (retries > 0) {
+        try { onRetry?.('retry') }
+        catch (error) { return { ok: false, waitedMs, retries, error } }
+      }
+      try {
+        const finalizer = await beforeSend?.()
+        finalizer?.()
+      } catch (error) {
+        return { ok: false, waitedMs, retries, error }
+      }
       try {
         const result = await doSend()
         // prune 在窗口为空时会删掉 Map 条目并返回一个游离数组，直接 push 会丢记账。
@@ -127,6 +137,8 @@ export function createGroupQuota({ getConfig = () => ({}), now = Date.now, sleep
         }
         retries += 1
         log?.warn?.(`群 ${gid}：被 QQ 限流（${error.message}），等 ${Math.ceil(cfg.retryWaitMs / 1000)}s 重试`)
+        try { onRetry?.('waiting') }
+        catch (retryError) { return { ok: false, waitedMs, retries, error: retryError } }
         await sleep(cfg.retryWaitMs)
         waitedMs += cfg.retryWaitMs
         prune(gid, now())
