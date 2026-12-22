@@ -44,7 +44,7 @@
 
 ### 1. 环境准备
 
-- **DeepSeek Harness**：已安装并配置可用模型（要求 `dsh >=0.2.3-alpha.2 <0.4.0`、Node.js `>= 22.13.0`）。
+- **DeepSeek Harness**：已安装并配置可用模型（要求 `dsh >=0.2.3-alpha.2 <0.4.0-0`、Node.js `>= 22.13.0`）。
 - **QQ 小号**：专用于机器人的独立 QQ 账号（**请勿使用主号**）。
 - **OneBot v11 网关**（二选一）：
   - **通用（Linux / fnOS / Docker / macOS / Windows）**：已部署并登录的 NapCat、LLOneBot、Lagrange 等服务，开启正向 WebSocket。

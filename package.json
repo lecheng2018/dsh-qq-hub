@@ -88,7 +88,7 @@
   "homepage": "https://github.com/lecheng2018/dsh-qq-hub",
   "engines": {
     "node": ">=22.13.0",
-    "dsh": ">=0.2.3-alpha.2 <0.4.0"
+    "dsh": ">=0.2.3-alpha.2 <0.4.0-0"
   },
   "devDependencies": {
     "esbuild": "^0.28.2",
