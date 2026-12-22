@@ -343,8 +343,8 @@ test('发送执行前重新校验主人、本轮身份及模块是否存活', as
 
 test('下载等待期间切换账号、主人、权限、模式、模块或总开关，不继续发送', async () => {
   for (const change of [
-    (s) => s.set({ botQQ: '30000003' }),
-    (s) => s.set({ ownerQQ: '30000003' }),
+    (s) => s.set({ botQQ: 'bot-changed' }),
+    (s) => s.set({ ownerQQ: 'owner-changed' }),
     (s) => s.mixed(),
     (s) => s.set({ dryRun: true }),
     (s) => s.set({ debug: true }),
