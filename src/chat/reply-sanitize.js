@@ -413,7 +413,7 @@ export function sanitizeOutbound(text) {
   // → stripInterruptNotice → stripInternalMemo → stripPromptEcho。
   const stripped = extractAndStripInnerMonologue(stripUnmarkedThinking(stripReasoning(protectedJson.text))).text
   const cleaned = stripInternalMemo(stripInterruptNotice(stripped))
-  const sanitized = stripPromptEcho(stripToolOutput(cleaned)).replace(/<\/?arg_value>/gi, '')
+  const sanitized = stripPromptEcho(stripToolOutput(cleaned)).replace(/(?:\s*<\/?arg_value>)+\s*$/gi, '')
   return protectedText.restore(protectedJson.restore(sanitized))
 }
 

@@ -21,7 +21,7 @@ export function parseReply(text, rules = {}) {
   let reportBody = ''
   const reportMatch = raw.match(/<report>([\s\S]*?)<\/report>/) || raw.match(/<report>([^]*)$/)
   if (reportMatch) {
-    reportRaw = reportMatch[1].trim()
+    reportRaw = sanitizeOutbound(reportMatch[1]).trim()
     reportBody = stripMarkdown(reportRaw)
     raw = (raw.slice(0, reportMatch.index) + raw.slice(reportMatch.index + reportMatch[0].length)).trim()
     if (isSilence(raw) && isSilence(reportBody)) return { silent: true, items: [] }
@@ -75,7 +75,7 @@ export function parseReply(text, rules = {}) {
         const rawRef = (m[1] ?? m[2] ?? '').trim()
         replyTo = rawRef.replace(/^\[([^[\]]+)\]$/, '$1').trim()
       } else if (m[3] !== undefined) {
-        const v = stripMarkdown(m[3])
+        const v = stripMarkdown(sanitizeOutbound(m[3]))
         if (v) items.push({ kind: 'voice', value: v })
       } else if (m[4] !== undefined) {
         const v = m[4].trim()
@@ -508,9 +508,7 @@ function sentencePieces(line) {
   return restored
 }
 function pushText(items, s, rules = {}, meta = null) {
-  // 写坏的引用标签直接去掉；模型偶尔把函数调用格式的闭标签当收尾习惯带出来（</arg_value>），
-  // 同样在入口剥掉，避免 QQ 里每条回复末尾多一个字面标签（2026-12-20 起 xing4.1-preview 泄漏）
-  const rawClean = String(s || '').replace(/<\/?reply[^>]*>|\[\/?reply[^\]]*\]|<\/?arg_value>/gi, '').trim()
+  const rawClean = String(s || '').replace(/<\/?reply[^>]*>|\[\/?reply[^\]]*\]/gi, '').replace(/(?:\s*<\/?arg_value>)+\s*$/gi, '').trim()
   if (!rawClean) return
   const t = stripMarkdown(rawClean)
   if (!t || isSilence(t)) return

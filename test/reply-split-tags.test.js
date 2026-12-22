@@ -100,3 +100,21 @@ test('冒号不再被当成切开处的收尾标点', () => {
     assert.equal(/[，,、：:；;]$/.test(t), false, '切开处不能带标点：' + JSON.stringify(t))
   }
 })
+
+
+test('正文中间引用 arg_value 标签保留字面含义', () => {
+  const text = '协议里的 </arg_value> 是结束标签'
+  assert.deepEqual(textsOf(text), [text])
+})
+
+test('行内代码里的 arg_value 标签在末尾也保留', () => {
+  assert.deepEqual(textsOf('标签写作 `</arg_value>`'), ['标签写作 </arg_value>'])
+})
+
+test('语音和报告内容仅清除尾部泄漏标签', () => {
+  const items = parseReply('<voice>语音内容</arg_value></voice>|||<report>报告内容</arg_value></report>').items
+  assert.ok(items.some((item) => item.kind === 'voice' && item.value === '语音内容'))
+  assert.ok(items.some((item) => item.kind === 'text' && item.value === '报告内容'))
+  assert.equal(items.some((item) => item.value.includes('</arg_value>')), false)
+  assert.deepEqual(parseReply('<voice>协议里的 </arg_value> 是结束标签</voice>').items, [{ kind: 'voice', value: '协议里的 </arg_value> 是结束标签' }])
+})
