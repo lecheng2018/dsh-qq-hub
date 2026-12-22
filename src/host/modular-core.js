@@ -949,9 +949,11 @@ export function createModularCore({
         }
       }
       const previousTurnAt = turnAt(turn.chatKey)
+      let groupQuestion
       let promptQuery = textOfSegments(io.members.flatMap((m) => m.segments || []))
       if (inGroup) {
         const gp = groupPromptContent(turn.chatKey, members, previousTurnAt, offeredMode)
+        groupQuestion = gp.groupQuestion
         content = gp.blocks
         turnMode = gp.mode
         autoReply = gp.autoReply
@@ -990,6 +992,7 @@ export function createModularCore({
       if (typeof moduleHooks?.prompt === 'function') {
         const next = await moduleHooks.prompt(content, {
           chat, sessionId, senderId: chat.userId, prevText: prevPromptText, queryText: promptQuery, turnId: turn.turnId,
+          ...(inGroup ? { groupQuestion } : {}),
         })
         if (next == null) {
           terminalResult = { state: 'skipped', reason: 'prompt-blocked' }
@@ -1174,9 +1177,23 @@ export function createModularCore({
       // S2 行为改动（唯一一处）：把 io.signal 交给执行器 —— 取消请求到达时回合立刻以 AbortError
       // 落定（回合落 cancelled），迟到回复不再投递。拆分前这个信号「传了但没人读」。
       try {
+        const started = Date.now()
         const result = await turnRunner.runTurn({ sessionId, message, collect, signal: io.signal, agent, turnState })
         reply = result.text
         steeringChats.delete(turn.chatKey)
+        if (inGroup && reply && getConfig().group?.webQa?.mode === 'proactive' && !capture.isCaptured() && !io.signal?.aborted && !isMuted?.(turn.chatKey)) {
+          const remainingMs = (Number(getConfig().turnTimeoutMs) || 600_000) - (Date.now() - started)
+          try {
+            const revised = await mods?.use?.('web-lookup')?.recover?.(reply, {
+              chat, chatId: chat.chatId, sessionId, turnId: turn.turnId, signal: io.signal, remainingMs,
+            })
+            if (typeof revised === 'string' && revised) {
+              reply = revised
+              turnReportHit.hit = true
+            }
+          } catch { debug('群查证补救失败，沿用原回答') }
+          if (io.signal?.aborted) throw new DOMException('turn cancelled', 'AbortError')
+        }
         stopTyping()
       } catch (error) {
         steeringChats.delete(turn.chatKey)

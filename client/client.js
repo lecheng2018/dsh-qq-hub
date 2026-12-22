@@ -2204,12 +2204,16 @@ function Group({ draft, setDraft }) {
     /* @__PURE__ */ h(Row, { label: "回复失败群内提醒", hint: "报错或网络断开没回出来时在群里说一声，关则默默吞掉" }, f.sw("group.failNotice")),
     /* @__PURE__ */ h(Row, { label: "被禁言自动暂停", hint: "被群管理员禁言时暂停往这个群发消息直到解禁" }, f.sw("group.muteDetect")),
     /* @__PURE__ */ h("div", { className: "ab-section-title" }, "联网问答（只读）"),
-    /* @__PURE__ */ h(Row, { label: "允许她联网查证", hint: "群里有人认真问价格、新闻、版本、比分这类问题时，她可以先查一次再答；查不到就直说不知道，只按带来源的结果说。默认关。" }, f.sw("group.webQa.enabled")),
-    draft.group && draft.group.webQa && draft.group.webQa.enabled ? /* @__PURE__ */ h(Fragment, null, /* @__PURE__ */ h(
+    /* @__PURE__ */ h(Row, { label: "允许她联网查证", hint: "群聊中先核实公开事实，查不到再说不知道。只按带来源的结果回答。默认关。" }, f.sw("group.webQa.enabled")),
+    draft.group && draft.group.webQa && draft.group.webQa.enabled ? /* @__PURE__ */ h(Fragment, null, /* @__PURE__ */ h(Row, { label: "群聊查证策略", hint: "保守：明确要求或实时问题。均衡：也查机制、资格、额度和事实追问。积极：进一步覆盖不确定的外部知识，可启用漏搜补救。" }, f.select("group.webQa.mode", [
+      { value: "conservative", label: "保守" },
+      { value: "balanced", label: "均衡" },
+      { value: "proactive", label: "积极" }
+    ])), /* @__PURE__ */ h(Row, { label: "结合上下文识别短追问", hint: "根据引用、上一条回复和最近话题判断“咋掉的”“真的假的”等是否需要查证。" }, f.sw("group.webQa.contextAware")), draft.group.webQa.mode === "proactive" ? /* @__PURE__ */ h(Row, { label: "漏搜时补查一次", hint: "被问到可识别的公开话题，没查就答不确定时，尝试一次只读检索；有来源时额外请模型整理答案，会增加耗时和费用。" }, f.sw("group.webQa.retryOnUncertainty")) : null, /* @__PURE__ */ h(Row, { label: "每轮最多查", hint: "首次结果不相关时可换词再查，默认 2 次。" }, f.num("group.webQa.perTurn", { min: 1, max: 3, fallback: 2 }), /* @__PURE__ */ h("span", { className: "ab-muted" }, "次")), /* @__PURE__ */ h(
       Row,
       {
         label: "每个群每小时最多查",
-        hint: "只读检索的次数上限；一轮对话里她最多查两次（先查一次，对不上可以换个词再查一次），超了就用手上的信息说"
+        hint: "未命中缓存的检索上限，0 表示不给新检索额度。"
       },
       f.num("group.webQa.perHour", { min: 0, max: 60, fallback: 6 }),
       /* @__PURE__ */ h("span", { className: "ab-muted" }, "次")

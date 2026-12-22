@@ -4,26 +4,33 @@
 export function createLookupTurns() {
   const sessions = new Map()
   const chats = new Map()
-  const staleMs = 5 * 60_000
+  const endedStaleMs = 5 * 60_000
+  const recoveryGraceMs = 60_000
 
   function close(record) {
     if (!record || sessions.get(record.sessionId) !== record) return
     clearTimeout(record.timer)
+    record.controller.abort()
     sessions.delete(record.sessionId)
     chats.delete(record.chatId)
   }
 
   function refresh(record) {
     clearTimeout(record.timer)
-    record.timer = setTimeout(() => close(record), staleMs)
+    const ttl = record.ended ? endedStaleMs : Math.max(endedStaleMs, record.turnTimeoutMs + recoveryGraceMs)
+    record.timer = setTimeout(() => close(record), ttl)
     record.timer.unref?.()
   }
 
-  function begin(sessionId, chatId, turnId) {
+  function begin(sessionId, chatId, turnId, turnTimeoutMs = 600_000) {
     if (!sessionId || !chatId) return null
-    close(sessions.get(sessionId))
+    const previous = sessions.get(sessionId)
+    const sameTurn = previous && previous.chatId === chatId && previous.turnId != null && turnId != null && previous.turnId === turnId
+    if (sameTurn) return previous
+    close(previous)
     close(chats.get(chatId))
-    const record = { sessionId, chatId, turnId, dshTurn: null, ended: false, lastText: '', committedTexts: [], lastStepHasToolCall: false, sources: [], queries: new Set() }
+    const turnTimeout = Number(turnTimeoutMs)
+    const record = { sessionId, chatId, turnId, turnTimeoutMs: Math.max(60_000, Number.isFinite(turnTimeout) && turnTimeout > 0 ? turnTimeout : 600_000), controller: new AbortController(), dshTurn: null, ended: false, lastText: '', committedTexts: [], lastStepHasToolCall: false, sources: [], queries: new Set() }
     sessions.set(sessionId, record)
     chats.set(chatId, record)
     refresh(record)
@@ -31,7 +38,7 @@ export function createLookupTurns() {
   }
 
   function observe(session, event) {
-    let record = sessions.get(session?.id)
+    const record = sessions.get(session?.id)
     if (!record || !event) return
     const data = event.data || {}
     if (event.type === 'turn/start') {
@@ -48,6 +55,11 @@ export function createLookupTurns() {
       return
     }
     if (record.dshTurn != null && data.turn != null && data.turn !== record.dshTurn) return
+    if (['turn/cancel', 'turn/cancelled', 'turn/failed', 'session/dispose'].includes(event.type)) {
+      close(record)
+      return
+    }
+    if (record.ended) return
     if (event.type === 'tool/call') {
       record.lastStepHasToolCall = true
     } else if (event.type === 'user/message') {
@@ -56,29 +68,35 @@ export function createLookupTurns() {
         record.lastText = ''
         record.lastStepHasToolCall = false
       }
-    } else if (event.type === 'assistant/message' && !data.interrupted && !record.ended) {
+    } else if (event.type === 'assistant/message' && !data.interrupted) {
       record.dshTurn ??= data.turn
       const parts = Array.isArray(data.message?.content) ? data.message.content : []
       record.lastStepHasToolCall = record.lastStepHasToolCall || parts.some((part) => part && ['tool-call', 'tool_call', 'tool_use'].includes(part.type))
       const text = parts.filter((part) => part?.type === 'text').map((part) => part.text).join('').trim()
       if (text) record.lastText = text
     } else if (event.type === 'turn/end') {
-      if (data.reason?.kind !== 'completed' || !record.lastText || !record.queries.size) close(record)
-      else {
-        record.ended = true
-        refresh(record)
+      if (data.reason?.kind !== 'completed' || !record.lastText || (!record.queries.size && !record.sources.length && !record.plan)) {
+        close(record)
+        return
       }
-    } else if (['turn/cancel', 'turn/cancelled', 'turn/failed', 'session/dispose'].includes(event.type)) close(record)
+      record.ended = true
+    } else return
+    refresh(record)
   }
 
   function forDelivery(info) {
     const record = chats.get(info?.chatId)
-    if (!record || (record.turnId != null && record.turnId !== info.turnId)) return null
+    if (!record || (record.turnId != null && record.turnId !== info?.turnId)
+      || (info?.sessionId != null && record.sessionId !== info.sessionId)) return null
     return record
   }
 
   return {
     begin,
+    forRecovery: (info) => {
+      const record = forDelivery(info)
+      return record?.ended && record.turnId != null && record.sessionId === info.sessionId ? record : null
+    },
     forTool: (sessionId, chatId) => {
       const current = sessions.get(sessionId)
       return current?.chatId === chatId && !current.ended ? current : null

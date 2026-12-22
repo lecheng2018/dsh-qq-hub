@@ -51,9 +51,7 @@ export function createPromptContext({ getConfig, groups, groupNames }) {
     const triggerItem = fresh.findLast?.((x) => triggerMemberIds.has(String(x.mid || ''))) || fresh.at(-1) || null
     const ownerQQ = String(getConfig().ownerQQ || '')
     // 昵称也是不可信原文：群昵称可被改成 `<inner>…</inner>`，它会拼进 `昵称(uid)：正文`
-  // 前缀里，绕过「只中和 segments[].data.text」的全部 4 层。所以这里过一遍中和。
-  // 同时清洗不可见字符（2026-11-23 事故：群友昵称带 \u200b，导致模型按视觉文本写 <reply:☆> 时严格比对失效）。
-  const safeNick = (v) => stripInvisible(neutralizeInboundDsl(String(v ?? ''))).trim() || String(v ?? '')
+    const safeNick = (v) => stripInvisible(neutralizeInboundDsl(String(v ?? ''))).trim() || String(v ?? '')
     // M4（计划书 v2.1）：`group.ownerNeutralInGroup` 默认开 —— 群上下文里主人按**普通群友**口径
     // 标注（昵称(号码)），不再写「主人」。这一段是直接进模型的用户消息，旧写法会让她在群里
     // 顺口复述从属关系（2026-11-04 主人反馈同源问题）。关到 false 逐字回到旧标注；
@@ -162,7 +160,13 @@ export function createPromptContext({ getConfig, groups, groupNames }) {
     const freshLastAt = Number(freshLast?.t) || nowAt
     const query = fresh.map((x) => x.text).filter(Boolean).join('\n')
     const speakers = [...new Set(fresh.map((x) => String(x.uid)).filter(Boolean))]
-    return { blocks: [{ type: 'text', text: head }, ...extras], mode, autoReply, triggerReply, freshLast, freshLastAt, query, speakers, fedItems, mediaItems }
+    const focus = direct.findLast((x) => triggerMemberIds.has(String(x.mid))) || triggerItem
+    const beforeFocus = focus ? fresh.slice(0, fresh.indexOf(focus)) : fresh
+    const recent = [...older, ...beforeFocus]
+      .filter((x) => nowAt - Number(x.t || 0) <= FRESH_TOPIC_WINDOW_MS && x.text)
+      .slice(-4).map((x) => `${x.text} ${x.quoteNote || ''}`.slice(0, 320))
+    const groupQuestion = { mode, text: focus?.text || '', quote: focus?.quoteNote || '', recent }
+    return { blocks: [{ type: 'text', text: head }, ...extras], mode, autoReply, triggerReply, freshLast, freshLastAt, query, speakers, fedItems, mediaItems, groupQuestion }
   }
 
   return { groupPromptContent }
