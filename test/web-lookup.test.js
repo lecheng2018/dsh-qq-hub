@@ -511,9 +511,9 @@ test('查询隐私固定失败码且 web.search 从未收到私密输入', async
   for (const query of [
     '联系 test@example.com',
     '打开 https://example.com/path?token=abc123',
-    '验证码 13800138000',
+    '验证码 13800138000', // pii-scan:ignore 测试假号
     '账号密码=abc123secret',
-    '2026-12-22 13800138000 群友：今晚开黑',
+    '2026-12-22 13800138000 群友：今晚开黑', // pii-scan:ignore 测试假号
     '群友1：在吗\n群友2：在',
     '公开产品查询 ' + 'keyword '.repeat(20) + 'test@example.com',
     '号码 ' + '1'.repeat(9),
