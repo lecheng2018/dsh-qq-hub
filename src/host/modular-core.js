@@ -48,7 +48,7 @@ import { defaultModel, pickReasoningEffort, modelVision } from '../core/llm.js'
 import { redact } from '../core/redact.js'
 import { resolveChatModel } from '../chat/chat-model.js'
 import { personaIdFor, personaHash } from '../persona/personas.js'
-import { workspaceDirForChat, WORKSPACE_TITLE } from '../chat/workspace.js'
+import { workspaceDirForChat, WORKSPACE_TITLE, workspaceMainDirectory } from '../chat/workspace.js'
 import { createGroupState } from '../chat/group-state.js'
 import { readJson, writeJson } from '../core/store.js'
 import { lruGet, lruSet, ttlGet, ttlSet } from '../core/bounded-cache.js'
@@ -341,7 +341,7 @@ export function createModularCore({
         const dir = workspaceDirForChat(getConfig(), chatKey)
         try { mkdirSync(dir, { recursive: true }) } catch {}
         const norm = (p) => String(p || '').replace(/[\\/]+$/, '').toLowerCase()
-        let ws = (reg.list?.() || []).find((w) => norm(w.path) === norm(dir))
+        let ws = (reg.list?.() || []).find((w) => norm(workspaceMainDirectory(reg, w)) === norm(dir))
         if (!ws && reg.create) ws = await reg.create(dir, WORKSPACE_TITLE)
         return ws
       } catch { return undefined }

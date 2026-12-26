@@ -38,7 +38,7 @@ import { createInboundAudio } from './chat/inbound-audio.js'
 import { createQuotedMessages } from './chat/quoted-messages.js'
 import { createInboundImages } from './chat/inbound-images.js'
 import { createInboundVision } from './chat/inbound-vision.js'
-import { workspaceDirOf, migrateLegacyWorkspace } from './chat/workspace.js'
+import { workspaceDirOf, migrateLegacyWorkspace, workspaceMainDirectory } from './chat/workspace.js'
 import { createLocal } from './local/local.js'
 import { createGroupRoles } from './chat/group-roles.js'
 import { isStickerCandidate } from './chat/inbound.js'
@@ -164,7 +164,7 @@ export function apply(ctx) {
     try {
       const reg = ctx.get('workspaceRegistry') || ctx.workspaceRegistry
       const norm = (p) => String(p || '').replace(/[\\/]+$/, '').toLowerCase()
-      return Boolean(reg?.list?.().some((w) => norm(w.path) === norm(dir)))
+      return Boolean(reg?.list?.().some((w) => norm(workspaceMainDirectory(reg, w)) === norm(dir)))
     } catch {
       return true // 登记表拿不到就当登记过：宁可位置旧，也别把会话落脚点搬丢
     }
