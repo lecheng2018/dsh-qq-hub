@@ -5,6 +5,7 @@
 
 import { mergeFromPanel } from '../../core/config.js'
 import { clearReasoningCache, clearVisionCache } from '../../core/llm.js'
+import { workspaceMainDirectory } from '../../chat/workspace.js'
 
 export function registerConfigRoutes({
   route, readBody,
@@ -28,7 +29,7 @@ export function registerConfigRoutes({
     if (!reg) return { ok: false, message: '宿主没有 workspaceRegistry' }
     return {
       ok: true,
-      workspaces: reg.list().map((w) => ({ id: w.id, title: w.title || '', path: w.path || '', sessions: (w.sessionIds || []).length })),
+      workspaces: reg.list().map((w) => ({ id: w.id, title: w.title || '', path: workspaceMainDirectory(reg, w), sessions: (w.sessionIds || []).length })),
     }
   })
 
@@ -62,8 +63,8 @@ export function registerConfigRoutes({
           }
         }
         reg.delete(id)
-        done.push({ id, title: ws.title || '', path: ws.path || '' })
-        log.info('删掉工作区：' + (ws.title || '') + '（' + (ws.path || '') + '）')
+        done.push({ id, title: ws.title || '', path: workspaceMainDirectory(reg, ws) })
+        log.info('删掉工作区：' + (ws.title || '') + '（' + workspaceMainDirectory(reg, ws) + '）')
       } catch (error) {
         failed.push({ id, message: error.message })
       }

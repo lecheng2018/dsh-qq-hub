@@ -1,6 +1,19 @@
 # 更新记录
 
-## 未发布
+## 1.6.1
+
+**DSH 0.4.x 兼容版（2026-12-26）**：适配 DSH 0.4 工作区接口并放宽版本声明，同时收拢 1.6.0 之后已合入的群聊查证增强（#319）、回复泄漏标签清理（#317）与边界加固（#318）。
+
+### 升级须知
+
+- **`engines.dsh` 放宽到 `<0.5.0-0`**：支持 DSH 0.4.0-alpha.1；此前声明上限 `<0.4.0-0` 会被 0.4.x 以 `incompatible-version` 拒绝。
+- **DSH 0.4 工作区接口迁移**：0.4 移除了 `Workspace.path`；插件改从 `workspaceRegistry.environments.mainDirectory(defaultEnvironmentId)` 读主目录（旧宿主回退 `w.path`）。工作区登记/查找、面板工作区列表与删除、重置会话的孤儿归档扫描均已适配，无数据迁移。
+- 旧版记忆与配置直接沿用。
+
+### 重点更新
+
+- **DSH 0.4 兼容**：`src/chat/workspace.js` 新增 `workspaceMainDirectory(reg, ws)`；替换 `host.js`、`modular-core.js`、`session-lifecycle.js`、`routes-config.js` 中的 `w.path` 读取，并加回归测试。
+- 随版包含：群聊查证意图/补救与统计（#319）、模型泄漏 `</arg_value>` 闭标签清理（#317）、投递与重试边界加固（#318）。
 
 - **剥掉模型泄漏的函数调用闭标签 `</arg_value>`**：2026-12-20 起，回复文本末尾会凭空出现字面量 `</arg_value>`（xing4.1-preview 把函数调用格式的闭标签当收尾习惯带出；系统提示词与工具结果里都没有这个开标签，纯模型生成残留）。在 `reply-segment.js` 的 `pushText` 入口与写坏引用标签一起剥掉，`reply-split-tags.test.js` 加回归用例。危害仅为观感：QQ 里每条回复末尾多一个标签字样。
 - **放宽 DSH 版本要求**：`engines.dsh` 由 `^0.2.3-alpha.2`（上限 `<0.3.0`）放宽为 `>=0.2.3-alpha.2 <0.4.0-0`，让插件能在 DSH 0.3.x 上加载、同时排除 0.4.0 及其预发布版本。此前 `0.3.0-rc.2` 会以 `incompatible-version` 拒绝本插件。兼容性核对：patch 引用的全部 DSH 包（persona / time-context / 各 tool-* / compaction-* 等）与插件实际使用的 `sessionController`、`sessionTitle`、`slots` 等接口在 0.3.0-rc.2 中均健在，无改名或移除的表面，属纯声明过期。README 的环境要求同步更新。

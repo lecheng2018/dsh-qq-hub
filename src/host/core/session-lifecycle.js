@@ -13,7 +13,7 @@
 // 被高频读写，搬走只会把闭包依赖倒过来，属于「硬拆闭包」，风险远大于收益。
 
 import { personaIdFor, personaHash } from '../../persona/personas.js'
-import { workspaceDirOf } from '../../chat/workspace.js'
+import { workspaceDirOf, workspaceMainDirectory } from '../../chat/workspace.js'
 
 export function createSessionLifecycle({
   dsh, getConfig, log, debug, onResetChat, ctxGet, chatViewFor,
@@ -133,7 +133,7 @@ export function createSessionLifecycle({
         const norm = (p) => String(p || '').replace(/[\\/]+$/, '').toLowerCase()
         const normRoot = norm(rootDir)
         const workspaces = (reg.list?.() || []).filter((w) => {
-          const p = norm(w.path)
+          const p = norm(workspaceMainDirectory(reg, w))
           return p === normRoot || p.startsWith(normRoot + '/') || p.startsWith(normRoot + '\\')
         })
         const archived = new Set(reg.archivedSessionIds || [])

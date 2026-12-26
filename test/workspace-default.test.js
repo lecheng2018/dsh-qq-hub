@@ -7,7 +7,7 @@ import { homedir } from 'node:os'
 import {
   DEFAULT_WORKSPACE, LEGACY_WORKSPACES, WORKSPACE_DIR,
   activateWorkspaceDir, migrateLegacyWorkspace, pickWorkspaceDir, planWorkspaceMigration,
-  workspaceDirForChat, workspaceDirOf,
+  workspaceDirForChat, workspaceDirOf, workspaceMainDirectory,
 } from '../src/chat/workspace.js'
 
 const NEW_DIR = join(homedir(), 'QQ Hub', 'qq-chats')
@@ -25,6 +25,15 @@ test('workspace: 环境变量优先于目录探测，QQ_HUB_WORKSPACE 压过老�
   assert.equal(pickWorkspaceDir({ env: { QQ_HUB_WORKSPACE: '/from/new', AURABOT_WORKSPACE: '/from/old' }, exists: () => false }), '/from/new')
   assert.equal(pickWorkspaceDir({ env: { AURABOT_WORKSPACE: '  /from/old  ' }, exists: () => false }), '/from/old')
   assert.equal(pickWorkspaceDir({ env: { QQ_HUB_WORKSPACE: '   ' }, exists: () => true }), NEW_DIR, '空字符串算没填')
+})
+
+test('workspace: 0.4 从默认 environment 读主目录，旧宿主回退 w.path', () => {
+  const dirs = new Map([['env-1', '/data/QQ Hub/qq-chats']])
+  const reg = { environments: { mainDirectory: (id) => dirs.get(id) } }
+  assert.equal(workspaceMainDirectory(reg, { id: 'ws-1', defaultEnvironmentId: 'env-1' }), '/data/QQ Hub/qq-chats')
+  assert.equal(workspaceMainDirectory({}, { id: 'ws-2', path: '/legacy/qq-chats' }), '/legacy/qq-chats', '0.3 的 Workspace.path 仍可读')
+  assert.equal(workspaceMainDirectory({ environments: { mainDirectory: () => { throw new Error('env gone') } } }, { id: 'ws-3', defaultEnvironmentId: 'env-x' }), '', '环境读取失败不抛')
+  assert.equal(workspaceMainDirectory(reg, null), '')
 })
 
 test('workspace: 已经手动搬过就认新目录，只在老目录时才回退（别把历史会话丢在新的空目录里）', () => {

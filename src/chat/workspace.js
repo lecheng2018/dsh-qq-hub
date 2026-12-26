@@ -32,6 +32,27 @@ export let WORKSPACE_DIR = pickWorkspaceDir()
 export const workspaceDirOf = (cfg) => String(cfg?.workspaceDir || '').trim() || WORKSPACE_DIR
 export const WORKSPACE_TITLE = 'QQ Hub'
 
+/**
+ * 读一个工作区当前的主目录。
+ * DSH 0.4 起 `Workspace.path` 被移除：工作区改由 `defaultEnvironmentId` 指向的
+ * environment 持有目录列表，主目录要从 `workspaceRegistry.environments.mainDirectory(id)` 取。
+ * 老宿主（≤0.3）直接读 `w.path`。
+ * @param {object} reg workspaceRegistry（取 environments 用）
+ * @param {object} workspace workspaceRegistry.list() 的条目
+ * @returns {string} 目录；读不到返回空串
+ */
+export function workspaceMainDirectory(reg, workspace) {
+  if (!workspace) return ''
+  try {
+    const id = workspace.defaultEnvironmentId
+    if (id && typeof reg?.environments?.mainDirectory === 'function') {
+      const dir = reg.environments.mainDirectory(id)
+      if (dir) return String(dir)
+    }
+  } catch { /* 环境记录缺失就回退旧字段 */ }
+  return typeof workspace.path === 'string' ? workspace.path : ''
+}
+
 export function workspaceDirForChat(cfg, chatId) {
   const root = workspaceDirOf(cfg)
   if (!chatId || String(chatId).startsWith('system:') || cfg?.workspacePerChat !== true) return root
