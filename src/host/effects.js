@@ -218,7 +218,13 @@ export function createHostEffects({
     }
   }
   function installWatchdog() {
-    ctx.effect(() => ctx.interval(safe(watchdog, '看门狗'), 30_000), 'qq-hub: 看门狗')
+    // 不用 ctx.interval：DSH 0.4.0-alpha.2 起 timer 服务键从 `timer` 改名 `std:timer`，
+    // 依赖它会因宿主版本不同而 pending；原生 setInterval + effect 清理在所有版本都可用。
+    ctx.effect(() => {
+      const timer = setInterval(safe(watchdog, '看门狗'), 30_000)
+      timer.unref?.()
+      return () => clearInterval(timer)
+    }, 'qq-hub: 看门狗')
     // 首轮延迟启动也交给 ctx.effect：卸载时连定时器一起清掉，而不是等它自己醒来撞 disposed。
     ctx.effect(() => {
       const timer = setTimeout(safe(watchdog, '看门狗'), 3000)
@@ -251,7 +257,11 @@ export function createHostEffects({
     const hours = Math.max(1, Number(cfg?.orphanSweep?.intervalHours) || 6)
     const idle = Math.max(1, Number(cfg?.orphanSweep?.idleHours) || 6)
     log.info(`孤儿会话巡检：每 ${hours} 小时扫一次，闲置超过 ${idle} 小时的失联会话会静默归档`)
-    ctx.effect(() => ctx.interval(safe(sweepOrphans, '孤儿会话巡检'), 30 * 60_000), 'qq-hub: 孤儿会话巡检')
+    ctx.effect(() => {
+      const timer = setInterval(safe(sweepOrphans, '孤儿会话巡检'), 30 * 60_000)
+      timer.unref?.()
+      return () => clearInterval(timer)
+    }, 'qq-hub: 孤儿会话巡检')
     ctx.effect(() => {
       const timer = setTimeout(safe(sweepOrphans, '孤儿会话巡检'), 5 * 60_000)
       timer.unref?.()
