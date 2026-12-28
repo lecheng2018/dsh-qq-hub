@@ -75,7 +75,10 @@ export const name = 'qq-hub'
 // cordis 4 的 Fiber._refresh() 会对 inject 里每个 key 做「实现必须存在」判定，
 // 缺一个就把 epoch 设成 INACTIVE，插件永远不启动（这正是之前 /qq-hub/api/* 全 404 的根因）。
 // userQuestions 在 0.2.2-alpha.2 运行时并不存在，所以只能运行时探测（见 host/effects.js）。
-export const inject = ['agents', 'sessions', 'webServer', 'timer', 'workspaceRegistry', 'attachments', 'systemPrompt', 'llm']
+// timer 同理：DSH 0.4.0-alpha.2 起服务键由 `timer` 改名为 `std:timer`，写死任一个都会在另一侧
+// 永远 pending（0.4.0-rc.1 上 qq-hub 卡在 waiting for service: timer 就是这个原因）。
+// 本插件只在看门狗/孤儿巡检里用过 ctx.interval 这个 mixin，现改为原生定时器，不再依赖该服务。
+export const inject = ['agents', 'sessions', 'webServer', 'workspaceRegistry', 'attachments', 'systemPrompt', 'llm']
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const PKG = (() => {

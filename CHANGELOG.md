@@ -1,5 +1,18 @@
 # 更新记录
 
+## 1.6.2
+
+**DSH 0.4.0-rc.1 兼容（2026-12-29）**：修复插件在 rc.1 上一直 pending、无法使用的问题。
+
+### 升级须知
+
+- **不再依赖 timer 服务**：DSH 0.4.0-alpha.2 起把 timer 服务键由 `timer` 改成 `std:timer`，插件原先把 `timer` 写进 `inject`，在 rc.1 上永远等不到服务（日志：`qq-hub (dsh-qq-hub): pending (waiting for service: timer)`）。现在 `inject` 不再包含 timer，看门狗与孤儿会话巡检改用原生 `setInterval`（随 `ctx.effect` 清理），0.3.x / 0.4.x 都能加载。
+- 无需数据迁移，旧版记忆与配置直接沿用。
+
+### 验证
+
+- `test/dsh-std-timer-service.test.js` 新增回归用例；全量测试通过。上游兼容性核对：0.4.0-alpha.1 → rc.1 的升级指南中只有 timer 改名触及本插件（其余工作区/搜索/forge 等变更本插件未使用）。
+
 ## 1.6.1
 
 **DSH 0.4.x 兼容版（2026-12-26）**：适配 DSH 0.4 工作区接口并放宽版本声明，同时收拢 1.6.0 之后已合入的群聊查证增强（#319）、回复泄漏标签清理（#317）与边界加固（#318）。
